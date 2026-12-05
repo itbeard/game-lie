@@ -1,10 +1,10 @@
 // Player = a phone. Renders whatever the (signed) host state says, sends encrypted actions back,
-// and keeps re-sending until the host state confirms them (QoS 0 + flaky mobile networks).
-import { $, esc, clean, store, setHTML, toast, randId, plural, clamp, params } from './util.js';
+// and keeps re-sending until the host state confirms them (flaky mobile networks).
+import { $, esc, clean, store, setHTML, toast, randId, params, hue } from './util.js';
 import { PlayerCrypto, openState } from './crypto.js';
 import { PlayerLink } from './net.js';
-import { AVATARS, REACTIONS, IDEAS, AWARDS, RULES } from './content.js';
-import { termBar, chip, ava, netDot, signed, boardRows, IDX, podium, sortByScore } from './ui.js';
+import { AVATARS, REACTIONS, IDEAS, AWARDS, RULES, COMPANY } from './content.js';
+import { icon, logo, chip, ava, netNote, scoreRows, podium, pts, people, rankOf } from './ui.js';
 import { buzz, enableKeepAwake, confetti } from './fx.js';
 
 export async function runPlayer(app, code) {
@@ -17,12 +17,12 @@ class Player {
   constructor(app, code) {
     this.app = app;
     this.code = code;
-    this.key = `gbl:p:${code}`;
+    this.key = `gbl:p2:${code}`;
     this.me = store.get(this.key, {});
     this.S = null;
     this.offset = null;
-    this.net = { status: 'connecting', broker: '' };
-    this.sel = null; // { r, l, a, s, dirty }
+    this.net = 'connecting';
+    this.sel = null; // { r, l, dirty }
     this.editing = false;
     this.throttle = {};
     this.viewKey = '';
@@ -38,7 +38,7 @@ class Player {
     this.me.jwk = this.pc.jwk;
     if (!this.me.name) {
       const prof = store.get('gbl:me', {});
-      this.me.draftName = prof.name || '';
+      this.me.draftName = this.me.draftName || prof.name || '';
       this.me.av = this.me.av || prof.av || AVATARS[(Math.random() * AVATARS.length) | 0];
     }
     this.save();
@@ -46,10 +46,9 @@ class Player {
     this.app.innerHTML = `
       <div class="player-shell">
         <header class="ptop">
-          <a class="brand-mini" href="./"><span class="g">$</span> gbl</a>
-          <span class="pill">#${esc(this.code)}</span>
+          ${logo('sm')}
           <span class="me" data-slot="me"></span>
-          <span class="net" data-slot="net"></span>
+          <span data-slot="net"></span>
         </header>
         <main class="pmain" data-slot="main"></main>
         <footer class="rxbar" data-slot="rx"></footer>
@@ -61,9 +60,9 @@ class Player {
 
     this.link = new PlayerLink(this.code, {
       onState: (text) => this.onState(text),
-      onStatus: (s, broker) => {
-        this.net = { status: s, broker };
-        setHTML($('[data-slot=net]', this.app), netDot(s, ''));
+      onStatus: (s) => {
+        this.net = s;
+        setHTML($('[data-slot=net]', this.app), netNote(s));
         if (!this.S) this.render();
         if (s === 'online') this.reconcile(true);
       },
@@ -79,13 +78,12 @@ class Player {
 
   async onState(text) {
     const st = await openState(this.code, text);
-    if (!st) return false;
+    if (!st || st.v !== 2) return false;
     if (this.S && st.ep === this.S.ep && st.seq <= this.S.seq) return true;
     const off = st.now - Date.now();
     this.offset = this.offset == null ? off : Math.max(this.offset, off);
-    const prev = this.S;
+    if (this.S && this.S.ep !== st.ep) this.editing = false;
     this.S = st;
-    if (prev && prev.ep !== st.ep) { this.editing = false; }
     this.render();
     this.reconcile();
     return true;
@@ -93,17 +91,14 @@ class Player {
 
   get myP() { return this.S?.players.find((p) => p.id === this.pc.id) || null; }
   get kicked() { return !!this.S?.kicked?.includes(this.pc.id); }
-  get isAuthor() {
-    const r = this.S?.round;
-    return !!(r && this.me.sub && r.id === this.me.sub.id);
-  }
+  get isAuthor() { return !!this.S?.round && this.S.round.author === this.pc.id; }
+  author() { return this.S?.players.find((p) => p.id === this.S.round?.author) || null; }
   hostNow() { return Date.now() + (this.offset || 0); }
 
   async send(obj) {
     if (!this.S) return false;
     try {
-      const text = await this.pc.seal(this.code, this.S.kx, obj);
-      return this.link.send(text);
+      return this.link.send(await this.pc.seal(this.code, this.S.kx, obj));
     } catch {
       return false;
     }
@@ -128,18 +123,15 @@ class Player {
     if (S.phase === 'lobby' && me && !me.ready && this.me.sub?.ep === S.ep && !this.editing && this.every('sub', gap)) {
       this.send({ t: 'sub', id: this.me.sub.id, st: this.me.sub.st });
     }
-    if (S.phase === 'vote' && this.sel && this.sel.r === S.round?.id) {
+    if (S.phase === 'vote' && this.sel?.r === S.round?.id && this.sel.l != null) {
       const confirmed = S.round.voted.includes(this.pc.id);
-      if ((this.sel.dirty || !confirmed) && (this.sel.l != null || this.sel.a != null) && this.every('vote', force ? 0 : 1800)) {
-        this.pushVote();
-      }
+      if ((this.sel.dirty || !confirmed) && this.every('vote', force ? 0 : 1800)) this.pushVote();
     }
   }
 
   async pushVote() {
     const s = this.sel;
-    const ok = await this.send({ t: 'vote', r: s.r, l: s.l, a: s.a, s: s.s });
-    if (ok) s.dirty = false;
+    if (await this.send({ t: 'vote', r: s.r, l: s.l })) s.dirty = false;
   }
 
   // ---------------- input ----------------
@@ -161,8 +153,8 @@ class Player {
     e.preventDefault();
     const f = e.target;
     if (f.dataset.form === 'join') {
-      const name = clean(f.elements.namedItem('name').value, 16);
-      if (!name) { toast('Увядзі імя 🙂', 'warn'); return; }
+      const name = clean(f.elements.namedItem('name').value, 18);
+      if (!name) { toast('Напішыце, калі ласка, сваё імя', 'warn'); return; }
       this.me.name = name;
       store.set('gbl:me', { name, av: this.me.av });
       this.save();
@@ -170,8 +162,8 @@ class Player {
       this.reconcile(true);
       this.render();
     } else if (f.dataset.form === 'sub') {
-      const st = [0, 1, 2].map((i) => clean(f.elements[`st${i}`].value, 140));
-      if (st.some((s) => s.length < 2)) { toast('Запоўні ўсе тры радкі', 'warn'); return; }
+      const st = [0, 1, 2].map((i) => clean(f.elements.namedItem(`st${i}`).value, 140));
+      if (st.some((s) => s.length < 2)) { toast('Запоўніце ўсе тры палі', 'warn'); return; }
       this.me.sub = { id: randId(12), st, ep: this.S?.ep };
       this.editing = false;
       this.save();
@@ -185,14 +177,12 @@ class Player {
   onClick(e) {
     const el = e.target.closest('[data-act]');
     if (!el) return;
-    const act = el.dataset.act;
     const S = this.S;
-    switch (act) {
+    switch (el.dataset.act) {
       case 'av':
         this.me.av = el.dataset.v;
         this.save();
         this.$main.querySelectorAll('.av-opt').forEach((b) => b.classList.toggle('on', b === el));
-        if (this.me.name) this.reconcile(true);
         break;
       case 'rename':
         this.me.draftName = this.me.name;
@@ -210,16 +200,9 @@ class Player {
         this.editing = true;
         this.render();
         break;
-      case 'lie':
-      case 'author':
-      case 'sudo': {
+      case 'lie': {
         if (!S || S.phase !== 'vote' || this.isAuthor) return;
-        const r = S.round.id;
-        if (!this.sel || this.sel.r !== r) this.sel = { r, l: null, a: null, s: false, dirty: false };
-        if (act === 'lie') this.sel.l = Number(el.dataset.i);
-        if (act === 'author') this.sel.a = this.sel.a === el.dataset.id ? null : el.dataset.id;
-        if (act === 'sudo') this.sel.s = !this.sel.s;
-        this.sel.dirty = true;
+        this.sel = { r: S.round.id, l: Number(el.dataset.i), dirty: true };
         buzz(12);
         this.pushVote();
         this.render();
@@ -240,16 +223,16 @@ class Player {
 
   tick() {
     const S = this.S;
-    if (!S || S.phase !== 'vote' || !S.round) return;
+    if (!S || S.phase !== 'vote' || !S.round?.deadline) return;
     const left = S.round.deadline - this.hostNow();
     const sec = Math.max(0, Math.ceil(left / 1000));
     const bar = $('[data-timer-bar]', this.app);
     if (bar) {
-      bar.style.transform = `scaleX(${clamp(left / S.round.dur, 0, 1)})`;
-      bar.parentElement.classList.toggle('urgent', sec <= 5);
+      bar.style.transform = `scaleX(${Math.max(0, Math.min(1, left / S.round.dur))})`;
+      bar.parentElement.classList.toggle('urgent', sec <= 10);
     }
     const t = $('[data-timer-text]', this.app);
-    if (t) t.textContent = `${sec}s`;
+    if (t) t.textContent = `${sec} с`;
     const undecided = !this.isAuthor && !(this.sel?.r === S.round.id && this.sel.l != null);
     if (undecided && sec <= 3 && sec > 0 && sec !== this.lastSec) { this.lastSec = sec; buzz(15); }
   }
@@ -281,11 +264,11 @@ class Player {
     this.update(v);
     const me = this.myP;
     setHTML($('[data-slot=me]', this.app), me
-      ? `${ava(me)}<b>${esc(me.name)}</b>${S.phase !== 'lobby' ? `<span class="score">${me.score}</span>` : ''}`
+      ? `${ava(me)}<b>${esc(me.name)}</b>${S.phase !== 'lobby' ? `<span class="score">${pts(me.score)}</span>` : ''}`
       : '');
     const showRx = me && S.phase !== 'lobby';
     setHTML($('[data-slot=rx]', this.app), showRx
-      ? REACTIONS.map((e, i) => `<button class="rx-btn" data-act="rx" data-i="${i}">${e}</button>`).join('')
+      ? REACTIONS.map((e, i) => `<button class="rx-btn" data-act="rx" data-i="${i}" aria-label="Рэакцыя ${e}">${e}</button>`).join('')
       : '');
     document.body.classList.toggle('has-rx', !!showRx);
   }
@@ -293,34 +276,28 @@ class Player {
   onEnter(v) {
     const S = this.S;
     if (v === 'reveal') {
-      const pts = S.round.pts?.[this.pc.id];
-      const mine = S.round.author === this.pc.id;
-      if (mine ? S.round.fooled > 0 : pts && pts[0] > 0) buzz([40, 60, 40]);
-      else buzz(200);
+      const r = S.round;
+      const good = r.author === this.pc.id ? r.fooled > 0 : r.votes?.[this.pc.id] === r.lie;
+      buzz(good ? [40, 60, 40] : 160);
     }
     if (v === 'final' && this.celebrated !== `${S.ep}`) {
       this.celebrated = `${S.ep}`;
-      const rank = sortByScore(S.players).findIndex((p) => p.id === this.pc.id) + 1;
+      const rank = rankOf(S.players, this.pc.id);
       if (rank && rank <= 3) confetti(5000);
-    }
-    if (v === 'lobby-form') {
-      const first = $('textarea', this.$main);
-      if (first && !first.value) first.focus({ preventScroll: true });
     }
   }
 
   viewHTML(v) {
     switch (v) {
       case 'wait': return this.waitHTML();
-      case 'wait-join': return `<div class="pcard center">${termBar('~/handshake')}<div class="pad"><div class="spinner"></div><p>Далучаемся да пакоя…</p></div></div>`;
-      case 'kicked': return `<div class="pcard center">${termBar('SIGKILL')}<div class="pad"><p class="err">Process terminated by host 💀</p><p class="dim">Вядучы выдаліў цябе з пакоя.</p><a class="btn" href="./">$ cd ~</a></div></div>`;
+      case 'wait-join': return '<div class="card center pcard"><div class="spinner"></div><p>Далучаемся да гульні…</p></div>';
+      case 'kicked': return `<div class="card center pcard"><div class="big-emoji">👋</div><h2>Вас выдалілі з гульні</h2><p class="muted">Калі гэта памылка, звярніцеся да вядучай.</p><a class="btn" href="./">${icon('home')} На галоўную</a></div>`;
       case 'join': return this.joinHTML();
       case 'lobby-form': return this.formHTML();
       case 'lobby-done': return this.doneHTML();
       case 'vote': return this.voteHTML();
       case 'author': return this.authorHTML();
       case 'reveal': return this.revealHTML();
-      case 'board': return this.boardHTML();
       case 'final': return this.finalHTML();
       default: return '';
     }
@@ -330,73 +307,50 @@ class Player {
     const S = this.S;
     const s = (n) => $(`[data-slot=${n}]`, this.$main);
     if (v === 'wait') {
-      setHTML(s('status'), this.net.status === 'notfound'
-        ? `Пакой <b>${esc(this.code)}</b> пакуль не знойдзены. Правер код ці пачакай — шукаем далей…`
-        : `Шукаем пакой <b>${esc(this.code)}</b>… <span class="dim">${esc(this.net.broker)}</span>`);
+      setHTML(s('status'), this.net === 'notfound'
+        ? `Гульня з кодам <b>${esc(this.code)}</b> пакуль не знойдзена. Праверце код або крыху пачакайце: мы шукаем далей.`
+        : `Падключаемся да гульні <b>${esc(this.code)}</b>…`);
     }
     if (v === 'lobby-form' || v === 'lobby-done') {
       const total = S.players.length;
       const ready = S.players.filter((p) => p.ready).length;
-      setHTML(s('room'), `<span>у пакоі: <b>${total}</b></span><span>гатовы: <b>${ready}</b></span>`);
+      setHTML(s('room'), `${icon('users')} Ужо ў гульні: <b>${total}</b> · гатовыя: <b>${ready}</b>`);
     }
     if (v === 'vote') {
       const r = S.round;
       const sel = this.sel?.r === r.id ? this.sel : {};
       setHTML(s('stmts'), r.st.map((t, i) => `<button class="stmt tap ${sel.l === i ? 'sel' : ''}" data-act="lie" data-i="${i}">
-        <span class="idx">${IDX[i]}</span><p>${esc(t)}</p>${sel.l === i ? '<span class="mark">🐛 хлусня</span>' : ''}</button>`).join(''));
-      if (S.set.author) {
-        const cand = r.cand.filter((id) => id !== this.pc.id);
-        setHTML(s('author'), cand.length <= 1
-          ? '<p class="dim small">// аўтар тут відавочны — бонусу няма 😏</p>'
-          : `<h3><span class="cm">$</span> git blame <span class="dim">— хто аўтар?</span></h3>
-            <div class="cand">${cand.map((id) => {
-              const p = S.players.find((x) => x.id === id);
-              return p ? `<button class="cand-btn ${sel.a === id ? 'sel' : ''}" data-act="author" data-id="${esc(id)}">${chip(p)}</button>` : '';
-            }).join('')}</div>`);
-      }
-      if (S.set.sudo) {
-        const left = RULES.sudoMax - (this.myP?.su || 0);
-        setHTML(s('sudo'), left > 0
-          ? `<button class="sudo-btn ${sel.s ? 'on' : ''}" data-act="sudo">
-              <span class="sw"><i></i></span><span><b>sudo</b> ×2 за правільную хлусню, −${RULES.sudoLoss} за памылку</span><em>${left}/${RULES.sudoMax}</em></button>`
-          : '<p class="dim small">// sudo скончыўся: permission denied</p>');
-      }
+        <span class="num">${i + 1}</span><p>${esc(t)}</p>${sel.l === i ? `<span class="mark">${icon('x')} Мой адказ: хлусня</span>` : ''}</button>`).join(''));
       const confirmed = r.voted.includes(this.pc.id);
-      setHTML(s('status'), sel.l == null && sel.a == null
-        ? '<span class="dim">// выбяры радок з хлуснёй</span>'
+      setHTML(s('status'), sel.l == null
+        ? '<span class="muted">Націсніце на факт, які лічыце хлуснёй</span>'
         : confirmed && !sel.dirty
-          ? '<span class="g">✓ адказ захаваны</span> <span class="dim">· можна змяніць да канца таймера</span>'
-          : '<span class="amber">⟳ адпраўка…</span>');
+          ? `<span class="t">${icon('check')} Адказ прыняты</span><span class="muted">Можна змяніць, пакуль ідзе час</span>`
+          : '<span class="muted">Адпраўляем…</span>');
     }
     if (v === 'author') {
-      const r = S.round;
-      setHTML(s('votes'), `${r.voted.length}/${Math.max(0, S.players.length - 1)}`);
+      setHTML(s('votes'), `${S.round.voted.length} з ${Math.max(0, S.players.length - 1)}`);
     }
   }
 
   waitHTML() {
-    return `<div class="pcard center">
-      ${termBar('~/connect')}
-      <div class="pad">
-        <div class="spinner"></div>
-        <p data-slot="status"></p>
-        <p class="dim small">Калі доўга — праверце, ці адкрыты экран вядучага, і што код правільны.</p>
-      </div>
+    return `<div class="card center pcard">
+      <div class="spinner"></div>
+      <p data-slot="status"></p>
+      <p class="muted small">Калі гэта доўжыцца больш за хвіліну, праверце, ці адкрыты экран гульні ў вядучай.</p>
     </div>`;
   }
 
   joinHTML() {
-    return `<form class="pcard" data-form="join">
-      ${termBar('~/ssh-keygen')}
-      <div class="pad">
-        <h2><span class="g">$</span> whoami</h2>
-        <label class="lbl">імя ці нік</label>
-        <input class="inp" name="name" maxlength="16" autocomplete="nickname" placeholder="напр. Аляксей / root" value="${esc(this.me.draftName || '')}" required>
-        <label class="lbl">аватар</label>
-        <div class="av-grid">${AVATARS.map((a) => `<button type="button" class="av-opt ${a === this.me.av ? 'on' : ''}" data-act="av" data-v="${a}">${a}</button>`).join('')}</div>
-        <button class="btn primary lg block" type="submit">$ ssh join ${esc(this.code)}</button>
-        <p class="dim small center">🔒 твае адказы шыфруюцца (ECDH + AES-GCM) — праз DevTools не падгледзіш</p>
-      </div>
+    return `<form class="card pcard" data-form="join">
+      <span class="badge">${COMPANY.name} · ${COMPANY.event}</span>
+      <h2>2 праўды і 1 хлусня</h2>
+      <p class="muted">Вітаем у гульні! Як вас завуць?</p>
+      <label class="lbl" for="name">Імя</label>
+      <input class="inp" id="name" name="name" maxlength="18" autocomplete="given-name" placeholder="Ваша імя" value="${esc(this.me.draftName || '')}" required>
+      <label class="lbl">Выберыце аватар</label>
+      <div class="av-grid">${AVATARS.map((a) => `<button type="button" class="av-opt ${a === this.me.av ? 'on' : ''}" data-act="av" data-v="${a}">${a}</button>`).join('')}</div>
+      <button class="btn primary lg block" type="submit">Далучыцца ${icon('arrow')}</button>
     </form>`;
   }
 
@@ -408,80 +362,76 @@ class Player {
         <textarea id="st${i}" name="st${i}" maxlength="140" rows="2" placeholder="${ph}">${esc(d[i] || '')}</textarea>
       </div>`;
     const ideaI = (Math.random() * IDEAS.length) | 0;
-    return `<form class="pcard" data-form="sub">
-      ${termBar('~/commit-msg')}
-      <div class="pad">
-        <h2><span class="g">$</span> git commit <span class="dim">-m "пра сябе"</span></h2>
-        <p class="dim small">Напішы дзве праўды і адну хлусню. Калегі будуць шукаць хлусню — зрабі яе праўдападобнай 😈</p>
-        ${field(0, 'truth', '✓ праўда #1', 'Нешта сапраўднае, але неверагоднае')}
-        ${field(1, 'truth', '✓ праўда #2', 'Яшчэ адзін факт пра цябе')}
-        ${field(2, 'lie', '✗ хлусня', 'А тут — пераканаўчая выдумка')}
-        <button type="button" class="idea" data-act="idea" data-i="${ideaI}">💡 <span data-slot="idea">${IDEAS[ideaI]}</span></button>
-        <button class="btn primary lg block" type="submit">$ git push</button>
-        <div class="room-info" data-slot="room"></div>
-      </div>
+    return `<form class="card pcard" data-form="sub">
+      <h2>Напішыце 3 факты пра сябе</h2>
+      <p class="muted">Два з іх — праўда, адзін — хлусня. Калегі будуць адгадваць, дзе хлусня, таму зрабіце яе праўдападобнай 😉</p>
+      ${field(0, 'truth', `${icon('check')} Праўда`, 'Нешта сапраўднае, але нечаканае')}
+      ${field(1, 'truth', `${icon('check')} Яшчэ адна праўда`, 'Яшчэ адзін факт пра вас')}
+      ${field(2, 'lie', `${icon('x')} Хлусня`, 'Пераканаўчая выдумка')}
+      <button type="button" class="idea" data-act="idea" data-i="${ideaI}">${icon('bulb')}<span><small>Ідэя (націсніце, каб змяніць)</small><span data-slot="idea">${IDEAS[ideaI]}</span></span></button>
+      <button class="btn primary lg block" type="submit">${icon('check')} Гатова</button>
+      <p class="room-info" data-slot="room"></p>
     </form>`;
   }
 
   doneHTML() {
     const st = this.me.sub?.st || [];
-    return `<div class="pcard">
-      ${termBar('~/pushed')}
-      <div class="pad">
-        <h2><span class="g">✓</span> Запушана!</h2>
-        <p class="dim small">Чакаем, пакуль вядучы запусціць гульню. Пакуль можна рэдагаваць.</p>
-        <ul class="mine">
-          ${st.map((t, i) => `<li class="${i === 2 ? 'lie' : 'truth'}"><span>${i === 2 ? 'false' : 'true'}</span>${esc(t)}</li>`).join('')}
-        </ul>
-        <div class="row2">
-          <button class="btn" data-act="edit">✎ Рэдагаваць</button>
-          <button class="btn ghost" data-act="rename">👤 ${esc(this.me.av)} ${esc(this.me.name)}</button>
-        </div>
-        <div class="room-info" data-slot="room"></div>
-        <div class="how-mini">
-          <div><b>+${RULES.lie}</b> знайшоў хлусню <span class="dim">(+да ${RULES.speed} за хуткасць)</span></div>
-          ${this.S.set.author ? `<div><b>+${RULES.author}</b> угадаў аўтара</div>` : ''}
-          <div><b>+${RULES.fooled}</b> за кожнага, каго ты падмануў</div>
-          ${this.S.set.sudo ? `<div><b>sudo</b> ×2 або −${RULES.sudoLoss}, ${RULES.sudoMax} разы за гульню</div>` : ''}
-        </div>
+    return `<div class="card pcard">
+      <div class="big-emoji">🙌</div>
+      <h2>Дзякуй, факты захаваныя!</h2>
+      <p class="muted">Чакаем, пакуль вядучая пачне гульню. Да гэтага моманту факты можна змяніць.</p>
+      ${this.mineList(st, 2)}
+      <div class="row2">
+        <button class="btn" data-act="edit">${icon('pencil')} Змяніць факты</button>
+        <button class="btn ghost" data-act="rename">${esc(this.me.av)} Змяніць імя</button>
       </div>
+      <p class="room-info" data-slot="room"></p>
+    </div>
+    <div class="card pcard rules-mini">
+      <h3>Як гуляем</h3>
+      <ol>
+        <li>Па чарзе на экране з’яўляюцца факты аднаго з удзельнікаў, і ён чытае іх услых.</li>
+        <li>Вы на тэлефоне выбіраеце, што з гэтага хлусня.</li>
+        <li><b>+1 бал</b> за правільны адказ. Калі чарга ваша — <b>+1 бал</b> за кожнага, каго ўдалося падмануць.</li>
+      </ol>
     </div>`;
+  }
+
+  mineList(st, lieIdx, picked = null) {
+    return `<ul class="mine">${st.map((t, i) => `<li class="${i === lieIdx ? 'lie' : 'truth'} ${picked === i ? 'picked' : ''}">
+      <span class="tag">${i === lieIdx ? `${icon('x')} Хлусня` : `${icon('check')} Праўда`}</span><span>${esc(t)}</span></li>`).join('')}</ul>`;
   }
 
   roundHead() {
     const S = this.S;
+    const a = this.author();
     return `<div class="pv-head">
-      <span><span class="cm">// раўнд</span> <b>${S.ri + 1}</b>/${S.rn}</span>
-      <span class="timer-text" data-timer-text></span>
+      <span class="muted">Раўнд ${S.ri + 1} з ${S.rn}</span>
+      ${S.round.deadline ? '<span class="timer-text" data-timer-text></span>' : ''}
     </div>
-    <div class="timer slim"><div class="timer-bar" data-timer-bar></div></div>`;
+    ${S.round.deadline ? '<div class="timer slim"><div class="timer-bar" data-timer-bar></div></div>' : ''}
+    ${a ? `<div class="turn sm"><span class="turn-ava" style="--h:${hue(a.id)}">${esc(a.av)}</span><div><div class="muted small">Чарга</div><b>${esc(a.name)}</b></div></div>` : ''}`;
   }
 
   voteHTML() {
-    const S = this.S;
-    const author = S.round.author ? S.players.find((p) => p.id === S.round.author) : null;
     return `<div class="pv">
       ${this.roundHead()}
-      <h2 class="q">${author ? `Факты пра ${chip(author)}<br>` : ''}🐛 Дзе хлусня?</h2>
+      <h2 class="q">Што з гэтага — <span class="l">хлусня</span>?</h2>
       <div class="stmts" data-slot="stmts"></div>
-      ${S.set.author && !author ? '<div class="author-pick" data-slot="author"></div>' : ''}
-      ${S.set.sudo ? '<div data-slot="sudo"></div>' : ''}
       <div class="vote-status" data-slot="status"></div>
     </div>`;
   }
 
   authorHTML() {
-    const st = this.me.sub.st;
+    const st = this.me.sub?.st;
     return `<div class="pv">
       ${this.roundHead()}
-      <div class="pcard center author-card">
-        <div class="pad">
-          <div class="big-emoji">🤐</div>
-          <h2>Гэта твае факты!</h2>
-          <p>Трымай покер-фэйс. Не падказвай!</p>
-          <p class="dim">галасоў: <b data-slot="votes">0</b></p>
-          <ul class="mine">${st.map((t, i) => `<li class="${i === 2 ? 'lie' : 'truth'}"><span>${i === 2 ? 'false' : 'true'}</span>${esc(t)}</li>`).join('')}</ul>
-        </div>
+      <div class="card center pcard">
+        <div class="big-emoji">🎤</div>
+        <h2>Ваша чарга!</h2>
+        <p>Прачытайце свае факты ўслых і не выдавайце сябе 😉</p>
+        <p class="muted">Прагаласавалі: <b data-slot="votes">0</b></p>
+        ${st ? this.mineList(st, 2) : ''}
       </div>
     </div>`;
   }
@@ -490,70 +440,46 @@ class Player {
     const S = this.S;
     const r = S.round;
     const me = this.myP;
-    const author = S.players.find((p) => p.id === r.author);
+    const a = this.author();
     const v = r.votes?.[this.pc.id];
-    const pts = r.pts?.[this.pc.id];
-    const rank = sortByScore(S.players).findIndex((p) => p.id === this.pc.id) + 1;
+    const rank = rankOf(S.players, this.pc.id);
     let hero;
     if (r.author === this.pc.id) {
       hero = r.fooled > 0
-        ? `<div class="hero ok"><div class="big-emoji">🎭</div><h2>Падманута калег: ${r.fooled}</h2><div class="pts">${signed(r.fp)}</div></div>`
-        : '<div class="hero bad"><div class="big-emoji">🔍</div><h2>Цябе раскусілі ўсе!</h2><div class="pts">±0</div></div>';
-    } else if (!v || v[0] == null) {
-      hero = '<div class="hero meh"><div class="big-emoji">😴</div><h2>Timeout: адказу не было</h2><div class="pts">±0</div></div>';
+        ? `<div class="hero ok"><div class="big-emoji">🎭</div><h2>Удалося падмануць ${people(r.fooled)}!</h2><div class="pts">+${pts(r.fooled * RULES.fooled)}</div></div>`
+        : '<div class="hero bad"><div class="big-emoji">🔍</div><h2>Вашу хлусню адгадалі ўсе!</h2><div class="pts">0 балаў</div></div>';
+    } else if (v == null) {
+      hero = '<div class="hero meh"><div class="big-emoji">⏰</div><h2>Вы не паспелі прагаласаваць</h2><div class="pts">0 балаў</div></div>';
+    } else if (v === r.lie) {
+      hero = `<div class="hero ok"><div class="big-emoji">🎉</div><h2>Правільна, гэта хлусня!</h2><div class="pts">+${pts(RULES.guess)}</div></div>`;
     } else {
-      const okLie = v[0] === r.lie;
-      const okA = pts && pts[1] > 0;
-      hero = `<div class="hero ${okLie ? 'ok' : 'bad'}">
-        <div class="big-emoji">${okLie ? '✅' : '❌'}</div>
-        <h2>${okLie ? 'Хлусня знойдзена!' : 'Не, гэта была праўда'}</h2>
-        <div class="pts">${signed(pts ? pts[0] + pts[1] : 0)}</div>
-        <div class="breakdown">
-          ${okLie ? `<span>хлусня +${RULES.lie}</span>${pts?.[3] ? `<span>хуткасць +${pts[3]}</span>` : ''}` : ''}
-          ${pts?.[2] ? `<span class="sudo">sudo ${okLie ? '×2' : `−${RULES.sudoLoss}`}</span>` : ''}
-          ${S.set.author && v[1] ? `<span class="${okA ? '' : 'bad'}">аўтар ${okA ? `+${RULES.author}` : '✗'}</span>` : ''}
-        </div>
-      </div>`;
+      hero = '<div class="hero bad"><div class="big-emoji">🙈</div><h2>Не, гэта была праўда</h2><div class="pts">0 балаў</div></div>';
     }
     return `<div class="pv">
       ${hero}
-      <div class="pcard">
-        ${termBar('$ git blame')}
-        <div class="pad">
-          <div class="blame-who">${chip(author)}</div>
-          <ul class="mine">${r.st.map((t, i) => `<li class="${i === r.lie ? 'lie' : 'truth'} ${v && v[0] === i ? 'picked' : ''}"><span>${i === r.lie ? 'false' : 'true'}</span>${esc(t)}</li>`).join('')}</ul>
-        </div>
+      <div class="card pcard">
+        <div class="who">${chip(a)}</div>
+        ${this.mineList(r.st, r.lie, v)}
       </div>
-      <div class="mystat"><span>рахунак <b>${me?.score ?? 0}</b></span><span>месца <b>#${rank || '—'}</b></span></div>
-    </div>`;
-  }
-
-  boardHTML() {
-    const S = this.S;
-    const me = this.myP;
-    const rank = sortByScore(S.players).findIndex((p) => p.id === this.pc.id) + 1;
-    return `<div class="pv">
-      <div class="hero rank"><div class="lbl">тваё месца</div><div class="big">#${rank}</div>
-        <div class="dim">${me?.score ?? 0} ${plural(me?.score ?? 0, 'ачко', 'ачкі', 'ачкоў')} ${me?.d ? `· <span class="${me.d > 0 ? 'g' : 'r'}">${signed(me.d)}</span>` : ''}</div></div>
-      <ol class="brows compact">${boardRows(S.players, { limit: 5, meId: this.pc.id })}</ol>
-      <p class="dim small center">// глядзі на вялікі экран 👀</p>
+      <div class="mystat"><span>Вашы балы <b>${me?.score ?? 0}</b></span><span>Месца <b>${rank || '—'}</b></span></div>
+      <p class="muted small center">Глядзіце на вялікі экран 👀</p>
     </div>`;
   }
 
   finalHTML() {
     const S = this.S;
     const me = this.myP;
-    const rank = sortByScore(S.players).findIndex((p) => p.id === this.pc.id) + 1;
+    const rank = rankOf(S.players, this.pc.id);
     const mine = (S.awards || []).filter((a) => a.id === this.pc.id);
     return `<div class="pv">
-      <div class="hero rank"><div class="lbl">фінальнае месца</div><div class="big">#${rank}</div><div class="dim">${me?.score ?? 0} ачк.</div></div>
-      ${mine.length ? `<div class="my-awards">${mine.map((a) => `<div class="award-mini">${AWARDS[a.k].icon} <b>${AWARDS[a.k].title}</b><span class="dim">${AWARDS[a.k].desc}</span></div>`).join('')}</div>` : ''}
+      <div class="hero rank"><div class="muted">Ваша месца</div><div class="big">${rank || '—'}</div><div class="muted">${pts(me?.score ?? 0)}</div></div>
+      ${mine.map((a) => `<div class="award-mini"><span>${AWARDS[a.k].icon}</span><div><b>${AWARDS[a.k].title}</b><div class="muted small">${AWARDS[a.k].desc}</div></div></div>`).join('')}
       ${podium(S.players)}
-      <div class="awards-list">${(S.awards || []).map((a) => {
-        const p = S.players.find((x) => x.id === a.id);
-        return `<div class="aw-row">${AWARDS[a.k].icon} <span>${AWARDS[a.k].title}</span> ${chip(p)}</div>`;
-      }).join('')}</div>
-      <p class="dim small center">Дзякуй за гульню! <span class="g">exit 0</span></p>
+      <div class="card pcard">
+        <h3>Табліца балаў</h3>
+        <ol class="srows mini">${scoreRows(S.players, { limit: 10, meId: this.pc.id, deltas: false })}</ol>
+      </div>
+      <p class="muted small center">Дзякуй за гульню, каманда ${COMPANY.name}! 💙</p>
     </div>`;
   }
 }

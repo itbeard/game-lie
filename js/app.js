@@ -1,13 +1,14 @@
-// Router: ?host=CODE -> big screen, ?j=CODE -> phone, otherwise landing.
+// Router: ?host=CODE -> big screen, ?j=CODE -> phone, otherwise the start page.
 import { $, esc, params, toast } from './util.js';
 import { CODE_ALPHABET, CODE_LEN } from './crypto.js';
-import { termBar } from './ui.js';
+import { COMPANY } from './content.js';
+import { icon, logo } from './ui.js';
 
 const app = $('#app');
 
 if (!window.crypto?.subtle) {
-  app.innerHTML = `<div class="center-msg term">${termBar('~/error')}<div class="pad">
-    <p class="err">WebCrypto недаступны.</p><p class="dim">Адкрыйце сайт праз https:// (GitHub Pages) у сучасным браўзеры.</p></div></div>`;
+  app.innerHTML = `<div class="center-msg card"><h2>Браўзер не падтрымліваецца</h2>
+    <p class="muted">Адкрыйце гульню ў сучасным браўзеры (Chrome, Safari, Edge, Firefox).</p></div>`;
   throw new Error('no webcrypto');
 }
 
@@ -31,47 +32,50 @@ async function landing() {
   const { recentRooms, createRoom } = await import('./host.js');
   const recent = recentRooms();
   app.innerHTML = `
-  <div class="landing">
-    <section class="term intro">
-      ${termBar('~/corp-party — zsh')}
-      <div class="pad">
-        <div class="prompt"><span class="g">➜</span> <span class="c">~</span> <span class="typed">git blame --lies</span><span class="caret"></span></div>
-        <h1>2 праўды <span class="amp">&amp;&amp;</span><br>1 хлусня</h1>
-        <p class="sub">Карпаратыўная гульня ў рэальным часе: усе гуляюць адначасова са сваіх тэлефонаў, а вынікі ідуць на вялікі экран.</p>
-        <form class="join-form" data-form="join">
-          <label class="lbl" for="code">код пакоя</label>
-          <div class="join-row">
-            <input id="code" class="inp code-inp" name="code" maxlength="${CODE_LEN}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCDE" inputmode="text" value="${esc(joinCode || '')}">
-            <button class="btn primary" type="submit">$ join</button>
-          </div>
-        </form>
-        <div class="or"><span>// або, калі ты вядучы</span></div>
-        <button class="btn block" data-act="host">$ sudo host --new-room <span class="dim">🖥</span></button>
-        ${recent.length ? `<div class="recent"><span class="dim">// працягнуць:</span> ${recent.map((c) => `<a class="pill" href="?host=${c}">${c}</a>`).join(' ')}</div>` : ''}
+  <header class="land-top">
+    <a href="${COMPANY.url}" target="_blank" rel="noopener">${logo()}</a>
+  </header>
+  <main class="landing">
+    <section class="intro">
+      <span class="badge">${COMPANY.event}</span>
+      <h1>2 праўды і 1 хлусня</h1>
+      <p class="lead">Кожны расказвае пра сябе тры факты, а астатнія адгадваюць, што з гэтага — хлусня. Гуляем усе разам: са сваіх тэлефонаў, вынікі — на вялікім экране.</p>
+    </section>
+
+    <section class="choices">
+      <form class="card choice" data-form="join">
+        <div class="choice-icon">${icon('phone')}</div>
+        <h2>Я ўдзельнік</h2>
+        <p class="muted">Увядзіце код з вялікага экрана (або проста адсканіруйце QR-код).</p>
+        <div class="join-row">
+          <input id="code" class="inp code-inp" name="code" maxlength="${CODE_LEN}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="КОД" aria-label="Код гульні" value="${esc(joinCode || '')}">
+          <button class="btn primary" type="submit">Увайсці ${icon('arrow')}</button>
+        </div>
+      </form>
+
+      <div class="card choice">
+        <div class="choice-icon">${icon('monitor')}</div>
+        <h2>Я вядучая / вядучы</h2>
+        <p class="muted">Адкрыйце на ноўтбуку, падлучаным да праектара або тэлевізара. Удзельнікі далучацца праз QR-код.</p>
+        <button class="btn block" data-act="host">${icon('play')} Стварыць новую гульню</button>
+        ${recent.length ? `<div class="recent"><span class="muted small">Працягнуць гульню:</span> ${recent.map((c) => `<a class="pill" href="?host=${c}">${c}</a>`).join(' ')}</div>` : ''}
       </div>
     </section>
 
-    <section class="term how">
-      ${termBar('~/README.md')}
-      <pre class="code"><code><span class="cm">// як гуляць</span>
-<span class="kw">const</span> <span class="fn">game</span> = {
-  <span class="num">1</span>: <span class="str">"Вядучы адкрывае пакой на вялікім экране"</span>,
-  <span class="num">2</span>: <span class="str">"Усе скануюць QR і пішуць 2 праўды + 1 хлусню"</span>,
-  <span class="num">3</span>: <span class="str">"Кожны раўнд — факты аднаго калегі, ананімна"</span>,
-  <span class="num">4</span>: <span class="str">"Шукай хлусню 🐛 і рабі git blame: хто аўтар?"</span>,
-  <span class="num">5</span>: <span class="str">"Пасля раскрыцця — лідарборд, у фінале — узнагароды"</span>,
-};
-
-<span class="kw">const</span> <span class="fn">score</span> = {
-  <span class="prop">lie</span>:    <span class="num">100</span> + <span class="fn">speedBonus</span>(<span class="num">0</span>..<span class="num">50</span>),
-  <span class="prop">author</span>: <span class="num">100</span>,            <span class="cm">// угадаў, хто напісаў</span>
-  <span class="prop">fooled</span>: <span class="num">50</span> * <span class="fn">victims</span>,    <span class="cm">// аўтару за кожнага падманутага</span>
-  <span class="prop">sudo</span>:   <span class="str">"×2 або −100"</span>,    <span class="cm">// 2 разы за гульню</span>
-};</code></pre>
-      <div class="sec-note">🔒 ECDH P-256 + AES-GCM для адказаў · ECDSA-подпіс стану · код пакоя = fingerprint ключа вядучага · zero backend</div>
+    <section class="card how">
+      <h3>${icon('sparkles')} Як гуляць</h3>
+      <ol class="steps">
+        <li><b>1</b><span>Вядучая стварае гульню, і на экране з’яўляецца QR-код.</span></li>
+        <li><b>2</b><span>Кожны сканіруе код і піша пра сябе <em class="t">дзве праўды</em> і <em class="l">адну хлусню</em>.</span></li>
+        <li><b>3</b><span>Па чарзе адзін з удзельнікаў чытае свае факты ўслых, а ўсе астатнія галасуюць.</span></li>
+        <li><b>4</b><span><strong>+1 бал</strong> за правільны адказ і <strong>+1 бал</strong> аўтару за кожнага, каго ўдалося падмануць.</span></li>
+      </ol>
     </section>
-  </div>
-  <footer class="foot">made for humans who think in <span class="g">true</span>/<span class="r">false</span> · <a href="https://github.com/itbeard/game-lie" target="_blank" rel="noopener">source</a></footer>`;
+  </main>
+  <footer class="foot">
+    <span>${COMPANY.name} © ${new Date().getFullYear()}</span>
+    <a href="${COMPANY.url}" target="_blank" rel="noopener">neogeneric.com</a>
+  </footer>`;
 
   const input = $('#code');
   input.addEventListener('input', () => {
@@ -83,7 +87,7 @@ async function landing() {
   app.addEventListener('submit', (e) => {
     e.preventDefault();
     const code = normCode(input.value);
-    if (code.length !== CODE_LEN) { toast(`Код — гэта ${CODE_LEN} сімвалаў`, 'warn'); input.focus(); return; }
+    if (code.length !== CODE_LEN) { toast(`Код складаецца з ${CODE_LEN} сімвалаў`, 'warn'); input.focus(); return; }
     location.href = `?j=${code}`;
   });
 
@@ -91,11 +95,11 @@ async function landing() {
     const el = e.target.closest('[data-act=host]');
     if (!el) return;
     el.disabled = true;
-    el.innerHTML = '<span class="dim">generating keys…</span>';
+    el.innerHTML = 'Ствараем гульню…';
     try { await createRoom(); } catch (err) {
       el.disabled = false;
-      el.textContent = '$ sudo host --new-room';
-      toast(`Памылка: ${err.message}`, 'err');
+      el.innerHTML = `${icon('play')} Стварыць новую гульню`;
+      toast(`Не ўдалося стварыць гульню: ${err.message}`, 'err');
     }
   });
 }

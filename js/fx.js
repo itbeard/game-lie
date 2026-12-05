@@ -1,9 +1,8 @@
 // Visual + audio + device sugar: confetti of code glyphs, chiptune beeps, floating reactions, wake lock.
 import { store } from './util.js';
 
-// ---------- confetti made of code ----------
-const GLYPHS = ['{', '}', ';', '0', '1', '</>', '=>', '&&', '!', '[]', '()', '#', '✓', '$'];
-const COLORS = ['#3dff9a', '#4fd6ff', '#ffc04d', '#ff7ad9', '#b48cff', '#ff4f6d'];
+// ---------- confetti ----------
+const COLORS = ['#ffffff', '#60a5fa', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#cbd5e1'];
 
 export function confetti(ms = 4500) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -12,33 +11,38 @@ export function confetti(ms = 4500) {
   document.body.append(cv);
   const ctx = cv.getContext('2d');
   const dpr = Math.min(2, devicePixelRatio || 1);
-  const resize = () => { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; };
-  resize();
-  const n = Math.min(220, Math.round(innerWidth / 6));
+  cv.width = innerWidth * dpr;
+  cv.height = innerHeight * dpr;
+  const n = Math.min(260, Math.round(innerWidth / 5));
   const parts = Array.from({ length: n }, () => ({
     x: Math.random() * cv.width,
-    y: -Math.random() * cv.height * 0.6,
-    vx: (Math.random() - 0.5) * 2 * dpr,
-    vy: (2 + Math.random() * 4) * dpr,
+    y: -Math.random() * cv.height * 0.7,
+    vx: (Math.random() - 0.5) * 1.6 * dpr,
+    vy: (1.6 + Math.random() * 3.2) * dpr,
     r: Math.random() * Math.PI,
-    vr: (Math.random() - 0.5) * 0.2,
-    s: (12 + Math.random() * 18) * dpr,
-    g: GLYPHS[(Math.random() * GLYPHS.length) | 0],
+    vr: (Math.random() - 0.5) * 0.18,
+    w: (6 + Math.random() * 8) * dpr,
+    h: (3 + Math.random() * 5) * dpr,
+    round: Math.random() < 0.3,
+    sway: Math.random() * Math.PI * 2,
     c: COLORS[(Math.random() * COLORS.length) | 0],
   }));
   const t0 = performance.now();
   const frame = (t) => {
     const age = t - t0;
     ctx.clearRect(0, 0, cv.width, cv.height);
-    ctx.globalAlpha = age > ms - 800 ? Math.max(0, (ms - age) / 800) : 1;
+    ctx.globalAlpha = age > ms - 900 ? Math.max(0, (ms - age) / 900) : 1;
     for (const p of parts) {
-      p.x += p.vx; p.y += p.vy; p.r += p.vr; p.vy += 0.03 * dpr;
+      p.sway += 0.05;
+      p.x += p.vx + Math.sin(p.sway) * 0.6 * dpr;
+      p.y += p.vy;
+      p.r += p.vr;
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.r);
       ctx.fillStyle = p.c;
-      ctx.font = `700 ${p.s}px "JetBrains Mono", monospace`;
-      ctx.fillText(p.g, 0, 0);
+      if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.h, 0, Math.PI * 2); ctx.fill(); }
+      else ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h * Math.abs(Math.cos(p.sway)) + 1);
       ctx.restore();
     }
     if (age < ms) requestAnimationFrame(frame); else cv.remove();
@@ -46,7 +50,7 @@ export function confetti(ms = 4500) {
   requestAnimationFrame(frame);
 }
 
-// ---------- chiptune ----------
+// ---------- sounds ----------
 let ac = null;
 let unlocked = false;
 let muted = store.get('gbl:muted', false);
@@ -82,13 +86,13 @@ function beep(freq, dur = 0.08, when = 0, type = 'square', vol = 0.045) {
 }
 
 export const sfx = {
-  join() { beep(660, 0.06); beep(990, 0.09, 0.06); },
-  vote() { beep(1200, 0.03, 0, 'triangle', 0.03); },
-  tick() { beep(880, 0.04, 0, 'square', 0.03); },
-  start() { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.1, i * 0.08)); },
-  reveal() { [196, 0, 196, 392].forEach((f, i) => f && beep(f, 0.14, i * 0.12, 'sawtooth', 0.05)); },
-  bug() { beep(150, 0.35, 0, 'sawtooth', 0.06); beep(110, 0.4, 0.12, 'square', 0.05); },
-  win() { [523, 659, 784, 659, 784, 1047].forEach((f, i) => beep(f, 0.14, i * 0.11, 'square', 0.05)); },
+  join() { beep(660, 0.12, 0, 'sine', 0.06); beep(990, 0.16, 0.08, 'sine', 0.05); },
+  ready() { beep(784, 0.12, 0, 'triangle', 0.05); beep(1175, 0.2, 0.1, 'triangle', 0.045); },
+  vote() { beep(1046, 0.06, 0, 'sine', 0.035); },
+  tick() { beep(880, 0.05, 0, 'triangle', 0.04); },
+  start() { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.18, i * 0.1, 'triangle', 0.05)); },
+  reveal() { [392, 523, 659].forEach((f, i) => beep(f, 0.22, i * 0.12, 'triangle', 0.05)); },
+  win() { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => beep(f, 0.2, i * 0.12, 'triangle', 0.055)); },
 };
 
 // ---------- floating reactions (host screen) ----------

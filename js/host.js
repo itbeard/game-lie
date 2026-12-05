@@ -1,10 +1,10 @@
-// Host = the big screen. It is the single source of truth: keeps secrets (who lied, who wrote what)
-// locally and only publishes them at reveal time.
-import { $, esc, clean, shuffle, clamp, store, coalesce, setHTML, keyed, toast, baseUrl, plural, pick, hue } from './util.js';
+// Host = the big screen run by the moderator. It is the single source of truth: keeps secrets
+// (which statement is the lie) locally and only publishes them at reveal time.
+import { $, esc, clean, shuffle, store, coalesce, setHTML, keyed, toast, baseUrl, pick, hue } from './util.js';
 import { createHostKeys, loadHostKeys, signState, HostInbox } from './crypto.js';
 import { HostLink } from './net.js';
-import { AVATARS, REACTIONS, BOT_NAMES, BOT_STATEMENTS, AWARDS, RULES } from './content.js';
-import { termBar, chip, ava, netDot, signed, boardRows, IDX, podium, sortByScore } from './ui.js';
+import { AVATARS, REACTIONS, BOT_NAMES, BOT_STATEMENTS, AWARDS, RULES, COMPANY } from './content.js';
+import { icon, logo, chip, ava, netNote, scoreRows, podium, pts, people } from './ui.js';
 import { qrSvg } from './qr.js';
 import { confetti, sfx, floatReaction, toggleMute, isMuted, unlockAudio, enableKeepAwake } from './fx.js';
 
@@ -12,14 +12,14 @@ const KEY = (code) => `gbl:host:${code}`;
 
 function newGame(prev) {
   return {
+    v: 2,
     phase: 'lobby',
-    set: prev?.set ?? { timer: 30, author: true, sudo: true, rounds: 0, auto: true },
+    set: prev?.set ?? { timer: 60, rounds: 0 },
     players: {},
     kicked: prev?.kicked ?? [],
     rounds: [],
     ri: -1,
     cur: null,
-    done: [],
     awards: null,
     seq: prev?.seq ?? 0,
     ep: (prev?.ep ?? 0) + 1,
@@ -27,7 +27,7 @@ function newGame(prev) {
   };
 }
 
-const freshStats = () => ({ lie: 0, auth: 0, fooled: 0, sudoLost: 0, speed: 0 });
+const freshStats = () => ({ correct: 0, fooled: 0, found: 0, voters: 0 });
 
 export async function createRoom() {
   const keys = await createHostKeys();
@@ -38,22 +38,22 @@ export async function createRoom() {
 }
 
 export function recentRooms() {
-  return store.get('gbl:rooms', []).filter((c) => store.get(KEY(c)));
+  return store.get('gbl:rooms', []).filter((c) => store.get(KEY(c))?.g?.v === 2);
 }
 
 export async function runHost(app, code) {
   const saved = store.get(KEY(code));
-  if (!saved) {
-    app.innerHTML = `<div class="center-msg term">${termBar('~/error')}
-      <div class="pad"><p class="err">fatal: room '${esc(code)}' not found on this device</p>
-      <p class="dim">Пакой можна весці толькі з таго прылады, дзе ён створаны.</p>
-      <a class="btn primary" href="./">$ cd ~</a></div></div>`;
+  if (!saved || saved.g?.v !== 2) {
+    app.innerHTML = `<div class="center-msg card">
+      <h2>Гульня не знойдзена</h2>
+      <p class="muted">Гульню можна весці толькі з таго камп’ютара і браўзера, дзе яна была створана.</p>
+      <a class="btn primary" href="./">${icon('home')} На галоўную</a></div>`;
     return;
   }
   const keys = await loadHostKeys(saved.keys);
   const H = new Host(app, keys, saved.g);
   H.boot();
-  window.__host = H; // for the curious ones in DevTools 👋
+  window.__host = H;
 }
 
 class Host {
@@ -63,13 +63,13 @@ class Host {
     this.code = keys.code;
     this.g = g;
     this.inbox = new HostInbox(keys);
-    this.net = { status: 'connecting', broker: '' };
-    this.view = null;
+    this.net = 'connecting';
     this.viewKey = '';
     this.lastRx = {};
     this.botTimers = [];
     this.armedEnd = 0;
     this.lastTickSec = -1;
+    this.allVotedPlayed = '';
     this.persist = coalesce(() => store.set(KEY(this.code), { keys: this.keys.jwk, g: this.g, t: Date.now() }), 400);
     this.publish = coalesce(async () => {
       const text = await signState(this.keys, JSON.stringify(this.pub()));
@@ -88,13 +88,13 @@ class Host {
     this.app.innerHTML = `
       <div class="host-shell">
         <header class="topbar">
-          <div class="brand"><span class="g">$</span> git blame <b>--lies</b></div>
+          <a class="brand" href="${COMPANY.url}" target="_blank" rel="noopener">${logo()}</a>
+          <span class="badge">2 праўды і 1 хлусня</span>
           <div class="topbar-mid" data-slot="mid"></div>
           <div class="topbar-right">
-            <span class="pill code-pill">room <b>${this.code}</b></span>
-            <span class="net" data-slot="net"></span>
-            <button class="icon-btn" data-act="mute" title="Гук (M)">${isMuted() ? '🔇' : '🔊'}</button>
-            <button class="icon-btn" data-act="fs" title="На ўвесь экран (F)">⛶</button>
+            <span data-slot="net"></span>
+            <button class="icon-btn" data-act="mute" title="Гук уключыць / выключыць">${icon(isMuted() ? 'mute' : 'volume')}</button>
+            <button class="icon-btn" data-act="fs" title="На ўвесь экран">${icon('maximize')}</button>
           </div>
         </header>
         <main class="stage" data-slot="stage"></main>
@@ -109,13 +109,13 @@ class Host {
     this.link = new HostLink(this.code, {
       onUp: (text) => this.onUp(text),
       onSync: () => this.publish(),
-      onStatus: (s, broker) => { this.net = { status: s, broker }; this.renderChrome(); },
+      onStatus: (s) => { this.net = s; setHTML($('[data-slot=net]', this.app), netNote(s)); },
     });
-    this.link.start(Number(new URLSearchParams(location.search).get('b')) || 0).then(() => this.render(true));
+    this.link.start(Number(new URLSearchParams(location.search).get('b')) || 0).then(() => this.render());
 
     if (this.g.phase === 'vote' && this.round) this.scheduleBots();
     setInterval(() => this.tick(), 200);
-    setInterval(() => this.publish(), 4000); // heartbeat keeps phone clocks & late joiners in sync
+    setInterval(() => this.publish(), 4000); // heartbeat: keeps phone timers & late joiners in sync
     this.render();
   }
 
@@ -123,6 +123,7 @@ class Host {
 
   get plist() { return Object.values(this.g.players).sort((a, b) => a.joined - b.joined); }
   get round() { return this.g.rounds[this.g.ri]; }
+  get author() { return this.g.players[this.round?.author]; }
 
   changed() {
     this.persist();
@@ -133,7 +134,7 @@ class Host {
   pub() {
     const g = this.g;
     const s = {
-      v: 1,
+      v: 2,
       code: this.code,
       kx: this.keys.kxPubB64,
       now: Date.now(),
@@ -142,48 +143,37 @@ class Host {
       phase: g.phase,
       set: g.set,
       players: this.plist.map((p) => ({
-        id: p.id, name: p.name, av: p.av, score: p.score, ready: !!p.sub,
-        su: p.su, d: p.d, rk: p.rk, prk: p.prk, bot: !!p.bot,
+        id: p.id, name: p.name, av: p.av, score: p.score, ready: !!p.sub, d: p.d, bot: !!p.bot,
       })),
       kicked: g.kicked.slice(-100),
       ri: g.ri,
       rn: g.rounds.length,
-      done: g.done,
       round: null,
       awards: g.awards,
     };
     const R = this.round;
-    if (R && g.cur && ['vote', 'reveal', 'board'].includes(g.phase)) {
+    if (R && g.cur && (g.phase === 'vote' || g.phase === 'reveal')) {
       const c = g.cur;
       const r = {
-        id: R.sid, st: R.st, dur: c.dur, deadline: c.deadline, cand: c.cand,
-        voted: Object.keys(c.votes).filter((id) => c.votes[id].l != null || c.votes[id].a != null),
+        id: R.sid, author: R.author, st: R.st, dur: c.dur, deadline: c.deadline,
+        voted: Object.keys(c.votes),
       };
-      if (!g.set.author || g.phase !== 'vote') r.author = R.author;
-      if (g.phase !== 'vote') {
+      if (g.phase === 'reveal') {
         r.lie = R.lie;
-        r.votes = Object.fromEntries(Object.entries(c.votes).map(([id, v]) => [id, [v.l, v.a, v.s ? 1 : 0]]));
-        r.pts = c.pts;
+        r.votes = Object.fromEntries(Object.entries(c.votes).map(([id, v]) => [id, v.l]));
         r.fooled = c.fooled;
-        r.fp = c.fp;
+        r.found = c.found;
       }
       s.round = r;
     }
     return s;
   }
 
-  ranks() {
-    const out = {};
-    sortByScore(this.plist).forEach((p, i) => { out[p.id] = i + 1; });
-    return out;
-  }
-
   // ---------------- inbound ----------------
 
   async onUp(text) {
     const res = await this.inbox.open(text);
-    if (!res) return;
-    this.handle(res.from, res.msg);
+    if (res) this.handle(res.from, res.msg);
   }
 
   handle(from, m) {
@@ -192,13 +182,12 @@ class Host {
     const p = g.players[from];
     switch (m.t) {
       case 'hi': {
-        const name = clean(m.name, 16) || 'anon';
-        const av = AVATARS.includes(m.av) ? m.av : '👾';
+        const name = clean(m.name, 18) || 'Госць';
+        const av = AVATARS.includes(m.av) ? m.av : '🙂';
         if (!p) {
-          if (Object.keys(g.players).length >= 200) return; // someone is scripting identities 🙃
+          if (Object.keys(g.players).length >= 200) return;
           g.players[from] = {
-            id: from, name, av, score: 0, joined: Date.now(), sub: null, su: 0, d: 0, rk: 0, prk: 0,
-            bot: false, stats: freshStats(),
+            id: from, name, av, score: 0, joined: Date.now(), sub: null, d: 0, bot: false, stats: freshStats(),
           };
           sfx.join();
         } else {
@@ -212,9 +201,8 @@ class Host {
         if (!p || g.phase !== 'lobby' || !Array.isArray(m.st) || m.st.length !== 3) return;
         const st = m.st.map((s) => clean(s, 140));
         if (st.some((s) => s.length < 2)) return;
-        const first = !p.sub;
+        if (!p.sub) sfx.ready();
         p.sub = { id: clean(m.id, 24) || Math.random().toString(36).slice(2), st };
-        if (first) sfx.vote();
         this.changed();
         break;
       }
@@ -222,16 +210,11 @@ class Host {
         const R = this.round;
         const c = g.cur;
         if (!p || g.phase !== 'vote' || !R || !c || m.r !== R.sid || from === R.author) return;
-        if (Date.now() > c.deadline + 1500) return;
-        const prev = c.votes[from] || { l: null, a: null, s: false, t: 0 };
-        const l = [0, 1, 2].includes(m.l) ? m.l : null;
-        const a = g.set.author && c.cand.includes(m.a) && m.a !== from ? m.a : null;
-        const s = !!m.s && g.set.sudo && p.su < RULES.sudoMax;
-        const isNew = prev.l == null && prev.a == null;
-        c.votes[from] = { l, a, s, t: l !== prev.l ? Date.now() : prev.t };
-        if (isNew) sfx.vote();
+        if (c.deadline && Date.now() > c.deadline + 1500) return;
+        if (![0, 1, 2].includes(m.l)) return;
+        if (!c.votes[from]) sfx.vote();
+        c.votes[from] = { l: m.l, t: Date.now() };
         this.changed();
-        this.maybeAutoReveal();
         break;
       }
       case 'rx': {
@@ -248,37 +231,21 @@ class Host {
     }
   }
 
-  eligible() {
-    const R = this.round;
-    return this.plist.filter((p) => p.id !== R?.author);
-  }
-
-  maybeAutoReveal() {
-    const g = this.g;
-    if (!g.set.auto || g.phase !== 'vote') return;
-    const voted = Object.values(g.cur.votes).filter((v) => v.l != null).length;
-    const need = this.eligible().length;
-    if (need > 0 && voted >= need) {
-      clearTimeout(this.autoT);
-      const ri = g.ri;
-      this.autoT = setTimeout(() => { if (g.phase === 'vote' && g.ri === ri) this.reveal(); }, 1400);
-    }
-  }
+  voters() { return this.plist.filter((p) => p.id !== this.round?.author); }
 
   // ---------------- game flow ----------------
 
   start() {
     const g = this.g;
     const authors = this.plist.filter((p) => p.sub);
-    if (authors.length < 2) { toast('Трэба мінімум 2 гульцы з фактамі', 'warn'); return; }
+    if (authors.length < 2) { toast('Каб пачаць, патрэбна хаця б 2 удзельнікі з фактамі', 'warn'); return; }
     let list = shuffle(authors);
     if (g.set.rounds) list = list.slice(0, g.set.rounds);
     g.rounds = list.map((p) => {
       const order = shuffle([0, 1, 2]);
       return { sid: p.sub.id, author: p.id, st: order.map((i) => p.sub.st[i]), lie: order.indexOf(2) };
     });
-    for (const p of this.plist) { p.score = 0; p.su = 0; p.d = 0; p.rk = 0; p.prk = 0; p.stats = freshStats(); }
-    g.done = [];
+    for (const p of this.plist) { p.score = 0; p.d = 0; p.stats = freshStats(); }
     g.awards = null;
     sfx.start();
     this.startRound(0);
@@ -289,10 +256,7 @@ class Host {
     g.ri = i;
     const now = Date.now();
     const dur = g.set.timer * 1000;
-    g.cur = {
-      start: now, dur, deadline: now + dur, votes: {}, pts: {}, fooled: 0, fp: 0,
-      cand: this.plist.filter((p) => p.sub && !g.done.includes(p.id)).map((p) => p.id),
-    };
+    g.cur = { start: now, dur, deadline: dur ? now + dur : 0, votes: {}, fooled: 0, found: 0 };
     g.phase = 'vote';
     this.lastTickSec = -1;
     this.changed();
@@ -301,7 +265,7 @@ class Host {
 
   addTime(sec) {
     const c = this.g.cur;
-    if (this.g.phase !== 'vote' || !c) return;
+    if (this.g.phase !== 'vote' || !c?.deadline) return;
     c.deadline += sec * 1000;
     c.dur += sec * 1000;
     this.changed();
@@ -312,83 +276,69 @@ class Host {
     const R = this.round;
     const c = g.cur;
     if (g.phase !== 'vote' || !R) return;
-    clearTimeout(this.autoT);
     this.botTimers.forEach(clearTimeout);
-    const before = this.ranks();
-    const author = g.players[R.author];
-    let fooled = 0;
     for (const p of this.plist) p.d = 0;
+    let fooled = 0;
+    let found = 0;
     for (const [pid, v] of Object.entries(c.votes)) {
       const p = g.players[pid];
       if (!p || pid === R.author) continue;
-      const sudo = v.s && g.set.sudo && p.su < RULES.sudoMax && v.l != null;
-      let lp = 0, ap = 0, sp = 0;
       if (v.l === R.lie) {
-        sp = Math.round(RULES.speed * clamp((c.deadline - v.t) / c.dur, 0, 1));
-        lp = (RULES.lie + sp) * (sudo ? 2 : 1);
-        p.stats.lie++;
-        p.stats.speed += sp;
-      } else if (v.l != null) {
+        found++;
+        p.score += RULES.guess;
+        p.d += RULES.guess;
+        p.stats.correct++;
+      } else {
         fooled++;
-        if (sudo) { lp = -RULES.sudoLoss; p.stats.sudoLost += RULES.sudoLoss; }
       }
-      if (sudo) p.su++;
-      const candForMe = c.cand.filter((x) => x !== pid);
-      if (g.set.author && v.a === R.author && candForMe.length > 1) { ap = RULES.author; p.stats.auth++; }
-      p.score += lp + ap;
-      p.d = lp + ap;
-      c.pts[pid] = [lp, ap, sudo ? 1 : 0, sp];
     }
     c.fooled = fooled;
-    c.fp = fooled * RULES.fooled;
+    c.found = found;
+    const author = g.players[R.author];
     if (author) {
-      author.score += c.fp;
-      author.d = c.fp;
+      author.score += fooled * RULES.fooled;
+      author.d += fooled * RULES.fooled;
       author.stats.fooled += fooled;
+      author.stats.found += found;
+      author.stats.voters += fooled + found;
     }
-    const after = this.ranks();
-    for (const p of this.plist) { p.prk = g.ri === 0 ? 0 : before[p.id]; p.rk = after[p.id]; }
-    g.done = [...g.done, R.author];
     g.phase = 'reveal';
     sfx.reveal();
-    setTimeout(() => sfx.bug(), 1300);
     this.changed();
   }
 
   finish() {
     const g = this.g;
     const ps = this.plist;
-    const best = (fn) => {
+    const best = (score) => {
       let top = null;
-      for (const p of ps) { const v = fn(p); if (v > 0 && (!top || v > top.v)) top = { id: p.id, v }; }
+      for (const p of ps) {
+        const v = score(p);
+        if (v > 0 && (!top || v > top.v)) top = { id: p.id, v };
+      }
       return top;
     };
     const aw = [];
-    const add = (k, fn) => { const b = best(fn); if (b) aw.push({ k, ...b }); };
+    const add = (k, fn) => { const b = best(fn); if (b) aw.push({ k, id: b.id }); };
     add('liar', (p) => p.stats.fooled);
-    add('detector', (p) => p.stats.lie);
-    if (g.set.author) add('blame', (p) => p.stats.auth);
-    add('speed', (p) => p.stats.speed);
-    add('yolo', (p) => p.stats.sudoLost);
+    add('detector', (p) => p.stats.correct);
+    // share of voters who found the lie; more voters wins a tie
+    add('honest', (p) => (p.stats.voters >= 2 ? p.stats.found / p.stats.voters + p.stats.voters / 1e4 : 0));
     g.awards = aw;
     g.phase = 'final';
     this.botTimers.forEach(clearTimeout);
     sfx.win();
     this.changed();
-    setTimeout(() => confetti(6000), 600);
+    setTimeout(() => confetti(6500), 500);
   }
 
   next() {
     const g = this.g;
-    switch (g.phase) {
-      case 'lobby': this.start(); break;
-      case 'vote': this.reveal(); break;
-      case 'reveal': g.phase = 'board'; this.changed(); break;
-      case 'board':
-        if (g.ri + 1 < g.rounds.length) this.startRound(g.ri + 1);
-        else this.finish();
-        break;
-      default: break;
+    if (g.phase === 'lobby') this.start();
+    else if (g.phase === 'vote') this.reveal();
+    else if (g.phase === 'reveal') {
+      if (g.ri + 1 < g.rounds.length) this.startRound(g.ri + 1);
+      else this.finish();
     }
   }
 
@@ -397,7 +347,7 @@ class Host {
     const g = newGame(old);
     for (const p of Object.values(old.players)) {
       if (p.bot) continue;
-      g.players[p.id] = { ...p, score: 0, sub: null, su: 0, d: 0, rk: 0, prk: 0, stats: freshStats() };
+      g.players[p.id] = { ...p, score: 0, sub: null, d: 0, stats: freshStats() };
     }
     this.g = g;
     this.changed();
@@ -405,27 +355,27 @@ class Host {
 
   kick(id) {
     const g = this.g;
-    if (g.phase !== 'lobby' || !g.players[id]) return;
     const p = g.players[id];
+    if (g.phase !== 'lobby' || !p) return;
     delete g.players[id];
     if (!p.bot) g.kicked.push(id);
-    toast(`kill -9 ${p.name}`, 'warn');
+    toast(`${p.name}: выдалены з гульні`, 'info');
     this.changed();
   }
 
-  // ---------------- demo bots ----------------
+  // ---------------- demo players (for rehearsal) ----------------
 
   addBots(n = 3) {
     const g = this.g;
     if (g.phase !== 'lobby') return;
     const used = new Set(this.plist.map((p) => p.name));
     for (let k = 0; k < n; k++) {
-      const names = BOT_NAMES.filter((x) => !used.has(x));
-      const name = names.length ? pick(names) : `bot_${Math.random().toString(36).slice(2, 6)}`;
+      const free = BOT_NAMES.filter((x) => !used.has(x));
+      const name = free.length ? pick(free) : `Тэст ${Math.random().toString(36).slice(2, 5)}`;
       used.add(name);
       const id = `bot${Math.random().toString(36).slice(2, 10)}`;
       g.players[id] = {
-        id, name, av: pick(AVATARS), score: 0, joined: Date.now() + k, su: 0, d: 0, rk: 0, prk: 0, bot: true,
+        id, name, av: pick(AVATARS), score: 0, joined: Date.now() + k, d: 0, bot: true,
         stats: freshStats(), sub: { id: `s${id}`, st: [...pick(BOT_STATEMENTS)] },
       };
     }
@@ -438,21 +388,14 @@ class Host {
     this.botTimers = [];
     const g = this.g;
     const R = this.round;
+    const span = g.cur.dur || 20000;
     for (const p of this.plist) {
       if (!p.bot || p.id === R.author || g.cur.votes[p.id]) continue;
-      const delay = 1500 + Math.random() * g.cur.dur * 0.7;
       this.botTimers.push(setTimeout(() => {
         if (g.phase !== 'vote') return;
-        const smart = Math.random() < 0.45;
-        const others = g.cur.cand.filter((x) => x !== p.id);
-        this.handle(p.id, {
-          t: 'vote', r: R.sid,
-          l: smart ? R.lie : (Math.random() * 3) | 0,
-          a: others.length ? (Math.random() < 0.35 ? R.author : pick(others)) : null,
-          s: Math.random() < 0.15,
-        });
+        this.handle(p.id, { t: 'vote', r: R.sid, l: Math.random() < 0.45 ? R.lie : (Math.random() * 3) | 0 });
         if (Math.random() < 0.3) floatReaction(pick(REACTIONS), p.name);
-      }, delay));
+      }, 2000 + Math.random() * span * 0.6));
     }
   }
 
@@ -462,32 +405,26 @@ class Host {
     const el = e.target.closest('[data-act]');
     if (!el) return;
     unlockAudio();
-    const act = el.dataset.act;
     const g = this.g;
-    switch (act) {
+    switch (el.dataset.act) {
       case 'next': this.next(); break;
-      case 'mute': el.textContent = toggleMute() ? '🔇' : '🔊'; break;
+      case 'mute': el.innerHTML = icon(toggleMute() ? 'mute' : 'volume'); break;
       case 'fs':
         if (document.fullscreenElement) document.exitFullscreen?.();
         else document.documentElement.requestFullscreen?.().catch(() => {});
         break;
-      case 'set': {
-        const k = el.dataset.k;
-        let v = el.dataset.v;
-        if (['timer', 'rounds'].includes(k)) v = Number(v);
-        else v = v === 'true';
-        g.set = { ...g.set, [k]: v };
+      case 'set':
+        g.set = { ...g.set, [el.dataset.k]: Number(el.dataset.v) };
         this.changed();
         break;
-      }
       case 'bots': this.addBots(3); break;
       case 'kick': this.kick(el.dataset.id); break;
-      case 'time': this.addTime(15); break;
+      case 'time': this.addTime(30); break;
       case 'end':
         if (Date.now() - this.armedEnd < 3000) { this.armedEnd = 0; this.finish(); }
         else {
           this.armedEnd = Date.now();
-          el.textContent = 'Пэўна? Яшчэ раз';
+          el.textContent = 'Націсніце яшчэ раз, каб скончыць';
           setTimeout(() => { const c = $('[data-slot=controls]', this.app); if (c) c._html = null; this.render(); }, 3000);
         }
         break;
@@ -502,87 +439,89 @@ class Host {
   onKey(e) {
     if (e.target.closest('input,textarea')) return;
     if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') {
+      const btn = $('[data-act=next]', this.app);
+      if (!btn || btn.disabled) return;
       e.preventDefault();
       unlockAudio();
       this.next();
     } else if (e.key === 'f' || e.key === 'F') {
       $('[data-act=fs]', this.app)?.click();
-    } else if (e.key === 'm' || e.key === 'M') {
-      $('[data-act=mute]', this.app)?.click();
     }
   }
 
   tick() {
     const g = this.g;
-    if (g.phase === 'vote' && g.cur) {
-      const left = g.cur.deadline - Date.now();
-      if (left <= 0) { this.reveal(); return; }
-      const sec = Math.ceil(left / 1000);
-      if (sec <= 5 && sec !== this.lastTickSec) { this.lastTickSec = sec; sfx.tick(); }
-      const bar = $('[data-timer-bar]', this.app);
-      if (bar) {
-        bar.style.transform = `scaleX(${clamp(left / g.cur.dur, 0, 1)})`;
-        bar.parentElement.classList.toggle('urgent', sec <= 5);
-      }
-      const t = $('[data-timer-text]', this.app);
-      if (t) t.textContent = `${sec}s`;
+    if (g.phase !== 'vote' || !g.cur?.deadline) return;
+    const left = g.cur.deadline - Date.now();
+    if (left <= 0) { this.reveal(); return; }
+    const sec = Math.ceil(left / 1000);
+    if (sec <= 5 && sec !== this.lastTickSec) { this.lastTickSec = sec; sfx.tick(); }
+    const bar = $('[data-timer-bar]', this.app);
+    if (bar) {
+      bar.style.transform = `scaleX(${Math.max(0, Math.min(1, left / g.cur.dur))})`;
+      bar.parentElement.classList.toggle('urgent', sec <= 10);
     }
+    const t = $('[data-timer-text]', this.app);
+    if (t) t.textContent = `${sec} с`;
   }
 
   // ---------------- rendering ----------------
 
-  renderChrome() {
-    setHTML($('[data-slot=net]', this.app), netDot(this.net.status, this.net.broker));
-  }
-
-  render(force = false) {
+  render() {
     const g = this.g;
-    this.renderChrome();
+    setHTML($('[data-slot=net]', this.app), netNote(this.net));
     const key = `${g.phase}:${g.ri}:${g.ep}`;
-    if (key !== this.viewKey || force) {
-      const fresh = key !== this.viewKey;
+    if (key !== this.viewKey) {
       this.viewKey = key;
-      if (fresh || !this.$stage.firstElementChild) {
-        this.$stage.innerHTML = this.stageHTML();
-        this.$stage.dataset.phase = g.phase;
-      }
+      this.$stage.innerHTML = this.stageHTML();
+      this.$stage.dataset.phase = g.phase;
     }
     this.updateStage();
     setHTML($('[data-slot=controls]', this.app), this.controlsHTML());
-    setHTML($('[data-slot=mid]', this.app), g.phase === 'lobby' || g.phase === 'final' ? ''
-      : `<span class="dim">раўнд</span> <b>${g.ri + 1}</b><span class="dim">/${g.rounds.length}</span>`);
+    setHTML($('[data-slot=mid]', this.app), g.phase === 'vote' || g.phase === 'reveal'
+      ? `Раўнд <b>${g.ri + 1}</b> з ${g.rounds.length}` : '');
   }
 
   controlsHTML() {
     const g = this.g;
     const ready = this.plist.filter((p) => p.sub).length;
-    const kbd = '<kbd>Space</kbd>';
-    const end = '<button class="btn ghost sm" data-act="end">✕ Скончыць</button>';
+    const name = esc(this.author?.name || '');
+    const end = `<button class="btn ghost sm" data-act="end">${icon('flag')} Скончыць гульню</button>`;
+    const hint = (t) => `<div class="hint">${icon('help')}<span>${t}</span></div>`;
     switch (g.phase) {
       case 'lobby':
-        return `<div class="ctl-hint">${ready < 2 ? '// чакаем мінімум 2 гульцоў з фактамі' : `// ${ready} ${plural(ready, 'набор фактаў', 'наборы фактаў', 'набораў фактаў')} гатова`}</div>
-          <button class="btn primary lg" data-act="next" ${ready < 2 ? 'disabled' : ''}>▶ git push --start ${kbd}</button>`;
-      case 'vote':
-        return `${end}<button class="btn ghost" data-act="time">+15s</button>
-          <button class="btn primary lg" data-act="next">⏭ Паказаць адказ ${kbd}</button>`;
-      case 'reveal':
-        return `${end}<button class="btn primary lg" data-act="next">→ Лідарборд ${kbd}</button>`;
-      case 'board':
-        return `${end}<button class="btn primary lg" data-act="next">${g.ri + 1 < g.rounds.length ? '→ Наступны раўнд' : '🏁 Фінал'} ${kbd}</button>`;
+        return `${hint(ready < 2
+          ? 'Чакаем удзельнікаў. Каб пачаць, патрэбна хаця б 2 чалавекі, якія напісалі свае факты.'
+          : 'Калі ўсе гатовыя, націсніце «Пачаць гульню». Тыя, хто далучыцца пазней, змогуць галасаваць.')}
+          <button class="btn primary lg" data-act="next" ${ready < 2 ? 'disabled' : ''}>${icon('play')} Пачаць гульню</button>`;
+      case 'vote': {
+        const voted = Object.keys(g.cur.votes).length;
+        const need = this.voters().length;
+        const all = need > 0 && voted >= need;
+        return `${end}${hint(all
+          ? 'Усе прагаласавалі! Можна паказваць адказ.'
+          : `Папрасіце <b>${name}</b> прачытаць свае факты ўслых. Калі ўсе прагаласуюць, націсніце «Паказаць адказ».`)}
+          ${g.cur.deadline ? `<button class="btn" data-act="time">${icon('clock')} +30 с</button>` : ''}
+          <button class="btn primary lg ${all ? 'pulse' : ''}" data-act="next">${icon('eye')} Паказаць адказ</button>`;
+      }
+      case 'reveal': {
+        const last = g.ri + 1 >= g.rounds.length;
+        return `${end}${hint(`Няхай <b>${name}</b> раскажа гісторыю пра свае праўдзівыя факты 🙂`)}
+          <button class="btn primary lg" data-act="next">${last ? `${icon('trophy')} Вынікі гульні` : `Наступны раўнд ${icon('arrow')}`}</button>`;
+      }
       case 'final':
-        return `<a class="btn ghost" href="./">⌂ На галоўную</a><button class="btn primary lg" data-act="new">↺ Новая гульня</button>`;
+        return `<a class="btn ghost" href="./">${icon('home')} На галоўную</a>
+          <button class="btn primary lg" data-act="new">${icon('restart')} Новая гульня</button>`;
       default:
         return '';
     }
   }
 
   stageHTML() {
-    const g = this.g;
-    switch (g.phase) {
+    switch (this.g.phase) {
       case 'lobby': return this.lobbyHTML();
       case 'vote': return this.voteHTML();
       case 'reveal': return this.revealHTML();
-      case 'board': return this.boardHTML();
       case 'final': return this.finalHTML();
       default: return '';
     }
@@ -599,96 +538,110 @@ class Host {
       if (ps.length) {
         if (grid) grid._html = null;
         keyed(grid, ps, (p) => p.id, (p) => `<div class="pchip ${p.sub ? 'ready' : ''}" style="--h:${hue(p.id)}">
-            <i>${esc(p.av)}</i><b>${esc(p.name)}</b>
-            <span class="st">${p.sub ? '✓ pushed' : '⌨ піша…'}</span>
-            <button class="kick" data-act="kick" data-id="${esc(p.id)}" title="Выдаліць">×</button>
+            <i>${esc(p.av)}</i>
+            <span><b>${esc(p.name)}</b><small>${p.sub ? `${icon('check')} гатова` : 'піша факты…'}</small></span>
+            <button class="kick" data-act="kick" data-id="${esc(p.id)}" title="Выдаліць удзельніка">${icon('x')}</button>
           </div>`);
       } else {
-        setHTML(grid, '<div class="empty">$ watch -n1 players<br><span class="dim">// пакуль нікога… скануй QR 👉</span></div>');
+        setHTML(grid, `<div class="empty">${icon('phone')}<p>Пакуль нікога няма.<br>Адсканіруйце QR-код, каб далучыцца!</p></div>`);
       }
       setHTML(s('progress'), ps.length
-        ? `<div class="bar"><i style="width:${(ready / ps.length) * 100}%"></i></div><span>${ready}/${ps.length} commits pushed</span>`
+        ? `<div class="bar"><i style="width:${(ready / ps.length) * 100}%"></i></div><span>Гатовы <b>${ready}</b> з ${ps.length}</span>`
         : '');
       setHTML(s('settings'), this.settingsHTML());
       const qr = s('qr');
       if (qr && qr.dataset.url !== this.joinUrl) {
         qr.dataset.url = this.joinUrl;
-        qr.innerHTML = qrSvg(this.joinUrl);
-        setHTML(s('url'), `${esc(this.joinUrl.replace(/^https?:\/\//, '').replace(this.code, ''))}<b>${this.code}</b>`);
+        qr.innerHTML = qrSvg(this.joinUrl, { dark: '#020617', light: '#ffffff' });
+        setHTML(s('url'), esc(baseUrl().replace(/^https?:\/\//, '').replace(/\/$/, '')));
       }
     } else if (g.phase === 'vote') {
       const c = g.cur;
-      const voters = this.plist.filter((p) => c.votes[p.id] && (c.votes[p.id].l != null || c.votes[p.id].a != null));
-      setHTML(s('vc'), `${voters.length}/${this.eligible().length}`);
+      const voters = this.plist.filter((p) => c.votes[p.id]);
+      const need = this.voters().length;
+      const all = need > 0 && voters.length >= need;
+      setHTML(s('vc'), all ? `${icon('check')} Усе прагаласавалі!` : `Прагаласавалі: <b>${voters.length}</b> з ${need}`);
+      s('vc')?.classList.toggle('done', all);
       keyed(s('voters'), voters, (p) => p.id, (p) => ava(p, 'pop'));
+      if (all && this.allVotedPlayed !== `${g.ep}:${g.ri}`) { this.allVotedPlayed = `${g.ep}:${g.ri}`; sfx.ready(); }
     }
   }
 
   settingsHTML() {
     const st = this.g.set;
-    const seg = (k, opts) => opts.map(([v, label]) =>
-      `<button class="seg ${st[k] === v ? 'on' : ''}" data-act="set" data-k="${k}" data-v="${v}">${label}</button>`).join('');
-    return `<div class="cfg">
-      <div class="cfg-line"><span class="k">"timer"</span>: ${seg('timer', [[20, '20'], [30, '30'], [45, '45'], [60, '60']])}<span class="cm">// сек</span></div>
-      <div class="cfg-line"><span class="k">"rounds"</span>: ${seg('rounds', [[0, 'усе'], [5, '5'], [10, '10'], [15, '15'], [20, '20']])}</div>
-      <div class="cfg-line"><span class="k">"gitBlame"</span>: ${seg('author', [[true, 'true'], [false, 'false']])}<span class="cm">// угадваць аўтара</span></div>
-      <div class="cfg-line"><span class="k">"sudo"</span>: ${seg('sudo', [[true, 'true'], [false, 'false']])}<span class="cm">// ×2 або −${RULES.sudoLoss}</span></div>
-      <div class="cfg-line"><span class="k">"autoReveal"</span>: ${seg('auto', [[true, 'true'], [false, 'false']])}<span class="cm">// калі ўсе адказалі</span></div>
-      <div class="cfg-line demo"><span class="cm">// адзін? паспрабуй з ботамі →</span> <button class="seg" data-act="bots">+3 🤖</button></div>
-    </div>`;
+    const authors = this.plist.filter((p) => p.sub).length;
+    const seg = (k, opts) => `<div class="seg-group">${opts.map(([v, label]) =>
+      `<button class="seg ${st[k] === v ? 'on' : ''}" data-act="set" data-k="${k}" data-v="${v}">${label}</button>`).join('')}</div>`;
+    return `
+      <div class="set-row"><span class="set-label">Час на адказ</span>
+        ${seg('timer', [[30, '30 с'], [60, '1 хв'], [90, '1,5 хв'], [0, 'Без абмежавання']])}</div>
+      <div class="set-row"><span class="set-label">Колькасць раўндаў</span>
+        ${seg('rounds', [[0, `Усе${authors ? ` (${authors})` : ''}`], [5, '5'], [10, '10'], [15, '15']])}</div>
+      <button class="link-btn" data-act="bots">${icon('plus')} Рэпетыцыя: дадаць 3 тэставыя ўдзельнікі</button>`;
   }
 
   lobbyHTML() {
     return `<section class="lobby">
-      <div class="term join-panel">
-        ${termBar('~/join — scan me')}
-        <div class="join-body">
-          <div class="qr" data-slot="qr"></div>
-          <button class="join-url" data-act="copy" title="Скапіраваць" data-slot="url"></button>
-          <div class="join-code">${[...this.code].map((ch) => `<span>${ch}</span>`).join('')}</div>
-          <p class="hint">Скануй QR або адкрый сайт і ўвядзі код пакоя</p>
+      <div class="card join-card">
+        <h1>Далучайцеся да гульні!</h1>
+        <p class="muted">Навядзіце камеру тэлефона на QR-код</p>
+        <div class="qr" data-slot="qr"></div>
+        <div class="or-code">
+          <span class="muted">або адкрыйце <button class="url" data-act="copy" title="Скапіраваць спасылку" data-slot="url"></button> і ўвядзіце код</span>
+          <div class="code">${[...this.code].map((ch) => `<span>${ch}</span>`).join('')}</div>
         </div>
       </div>
       <div class="lobby-side">
-        <div class="term players-panel">
-          ${termBar('~/players — <b data-slot="count">0</b> online')}
+        <div class="card">
+          <div class="card-head">${icon('users')} <h3>Удзельнікі</h3><span class="count" data-slot="count">0</span></div>
           <div class="players-grid" data-slot="players"></div>
           <div class="progress" data-slot="progress"></div>
         </div>
-        <div class="term">
-          ${termBar('~/config.json')}
-          <div data-slot="settings"></div>
+        <div class="lobby-cols">
+          <div class="card rules">
+            <div class="card-head">${icon('sparkles')} <h3>Правілы</h3></div>
+            <ol>
+              <li>Кожны піша пра сябе <b class="t">2 праўды</b> і <b class="l">1 хлусню</b>.</li>
+              <li>Па чарзе адзін з нас чытае свае тры факты ўслых.</li>
+              <li>Усе астатнія на тэлефоне выбіраюць, што з гэтага хлусня.</li>
+              <li><b>+1 бал</b> за правільны адказ. Аўтару <b>+1 бал</b> за кожнага, каго ўдалося падмануць.</li>
+            </ol>
+          </div>
+          <div class="card">
+            <div class="card-head">${icon('clock')} <h3>Налады</h3></div>
+            <div data-slot="settings"></div>
+          </div>
         </div>
       </div>
     </section>`;
   }
 
-  roundHead(R, c) {
+  roundHead() {
     const g = this.g;
-    const author = g.players[R.author];
-    const q = g.set.author
-      ? '<h2 class="round-q">Дзе хлусня? <span class="dim">І хто аўтар?</span></h2>'
-      : `<h2 class="round-q">Факты пра ${chip(author)} <span class="dim">— дзе хлусня?</span></h2>`;
-    void c;
-    return `<div class="round-head">
-      <div class="round-no"><span class="cm">// раўнд</span> <b>${g.ri + 1}</b><span class="dim">/${g.rounds.length}</span></div>
-      ${q}
+    const a = this.author;
+    return `<div class="turn">
+      <span class="turn-ava" style="--h:${hue(a?.id || '')}">${esc(a?.av || '🙂')}</span>
+      <div>
+        <div class="muted">Раўнд ${g.ri + 1} з ${g.rounds.length} · чарга</div>
+        <h1>${esc(a?.name || '')}</h1>
+      </div>
     </div>`;
   }
 
   voteHTML() {
     const g = this.g;
     const R = this.round;
-    const c = g.cur;
+    const a = this.author;
     return `<section class="round vote">
-      <div class="round-splash"><span>ROUND ${g.ri + 1}</span></div>
-      ${this.roundHead(R, c)}
-      <div class="timer"><div class="timer-bar" data-timer-bar></div><span class="timer-text" data-timer-text>${g.set.timer}s</span></div>
+      <div class="splash"><div><span class="muted">Раўнд ${g.ri + 1}</span><b>${esc(a?.av || '')} ${esc(a?.name || '')}</b></div></div>
+      ${this.roundHead()}
+      <p class="ask">${icon('mic')}<span><b>${esc(a?.name || '')}</b> чытае свае факты. Што з гэтага — <span class="l">хлусня</span>?</span></p>
+      ${g.cur.deadline ? `<div class="timer"><div class="timer-bar" data-timer-bar></div><span class="timer-text" data-timer-text>${g.set.timer} с</span></div>` : ''}
       <div class="stmts">
-        ${R.st.map((t, i) => `<div class="stmt" style="--i:${i}"><span class="idx">${IDX[i]}</span><p>${esc(t)}</p></div>`).join('')}
+        ${R.st.map((t, i) => `<div class="stmt" style="--i:${i}"><span class="num">${i + 1}</span><p>${esc(t)}</p></div>`).join('')}
       </div>
       <div class="voters">
-        <span class="dim">галасы: <b data-slot="vc">0</b></span>
+        <span class="vc" data-slot="vc"></span>
         <div class="voter-row" data-slot="voters"></div>
       </div>
     </section>`;
@@ -698,69 +651,61 @@ class Host {
     const g = this.g;
     const R = this.round;
     const c = g.cur;
-    const author = g.players[R.author];
-    const votes = Object.entries(c.votes).filter(([, v]) => v.l != null);
+    const votes = Object.entries(c.votes);
     const total = votes.length || 1;
-    const authorGuessed = Object.values(c.votes).filter((v) => v.a === R.author).length;
-    const gains = this.plist.filter((p) => p.d > 0 && p.id !== R.author).sort((a, b) => b.d - a.d).slice(0, 6);
     return `<section class="round reveal">
-      ${this.roundHead(R, c)}
+      ${this.roundHead()}
       <div class="stmts">
         ${R.st.map((t, i) => {
           const vs = votes.filter(([, v]) => v.l === i);
           const lie = i === R.lie;
           return `<div class="stmt ${lie ? 'is-lie' : 'is-truth'}" style="--i:${i}">
-            <span class="idx">${IDX[i]}</span>
+            <span class="num">${i + 1}</span>
             <p>${esc(t)}</p>
-            <span class="verdict">${lie ? '<b>false</b> // 🐛 ХЛУСНЯ' : '<b>true</b>'}</span>
+            <span class="verdict">${lie ? `${icon('x')} Хлусня` : `${icon('check')} Праўда`}</span>
             <div class="vbar"><i style="--w:${(vs.length / total) * 100}%"></i><span>${vs.length}</span></div>
             <div class="vavas">${vs.map(([id]) => ava(g.players[id])).join('')}</div>
-            ${lie ? '<div class="stack">Uncaught LieError: statement is false<br>&nbsp;&nbsp;at brain.trust (colleague.js:1337)</div>' : ''}
           </div>`;
         }).join('')}
       </div>
       <div class="reveal-foot">
-        <div class="blame term">
-          ${termBar('$ git blame')}
-          <div class="pad">
-            <div class="blame-who">${chip(author, 'xl')}</div>
-            <div class="blame-stats">
-              ${g.set.author ? `<span>🕵️ аўтара ўгадалі: <b>${authorGuessed}</b></span>` : ''}
-              <span>🎭 падманута: <b>${c.fooled}</b> → <b class="g">${signed(c.fp)}</b></span>
-            </div>
-          </div>
+        <div class="card result">
+          ${c.fooled > 0
+            ? `<div class="big">🎭</div><div><h3>Удалося падмануць ${people(c.fooled)}!</h3><p class="muted">Аўтар атрымлівае <b class="t">+${pts(c.fooled * RULES.fooled)}</b>. Хлусню знайшлі: ${people(c.found)}.</p></div>`
+            : `<div class="big">🔍</div><div><h3>${c.found ? 'Хлусню адгадалі ўсе!' : 'Ніхто не прагаласаваў'}</h3><p class="muted">${c.found ? `Кожны, хто адгадаў, атрымлівае +1 бал (${people(c.found)}).` : 'Балы ў гэтым раўндзе не налічваюцца.'}</p></div>`}
         </div>
-        <div class="gains term">
-          ${termBar('$ git log --oneline')}
-          <ul class="pad">${gains.length ? gains.map((p) => `<li>${ava(p)} <span class="gname">${esc(p.name)}</span> <b class="g">${signed(p.d)}</b>${c.pts[p.id]?.[2] ? ' <em class="sudo">sudo</em>' : ''}</li>`).join('') : '<li class="dim">// ніхто не знайшоў хлусню 😈</li>'}</ul>
+        <div class="card leaders">
+          <div class="card-head">${icon('trophy')} <h3>Лідары</h3></div>
+          <ol class="srows mini">${scoreRows(this.plist, { limit: 5 })}</ol>
         </div>
       </div>
-    </section>`;
-  }
-
-  boardHTML() {
-    return `<section class="board">
-      <h2 class="title"><span class="cm">$</span> sort -k score -r leaderboard.csv</h2>
-      <ol class="brows">${boardRows(this.plist, { limit: 10 })}</ol>
     </section>`;
   }
 
   finalHTML() {
     const g = this.g;
     return `<section class="final">
-      <h2 class="title"><span class="g">✓</span> Merged to <b>main</b></h2>
+      <div class="final-head">
+        <span class="badge">${COMPANY.name} · ${COMPANY.event}</span>
+        <h1>Вынікі гульні</h1>
+        <p class="muted">Дзякуй, каманда ${COMPANY.name}! Цяпер мы ведаем адно пра аднаго крыху больш 🎉</p>
+      </div>
       ${podium(this.plist)}
-      <div class="awards">
-        ${(g.awards || []).map((a, i) => {
-          const d = AWARDS[a.k];
-          const p = g.players[a.id];
-          return `<div class="award term" style="--i:${i}">
-            <div class="aw-icon">${d.icon}</div>
-            <div class="aw-title">${d.title}</div>
-            <div class="aw-desc">${d.desc}</div>
-            ${chip(p)} <span class="aw-v">${a.v}</span>
-          </div>`;
-        }).join('')}
+      <div class="final-grid">
+        <div class="awards">
+          ${(g.awards || []).map((aw, i) => {
+            const d = AWARDS[aw.k];
+            return `<div class="card award" style="--i:${i}">
+              <div class="aw-icon">${d.icon}</div>
+              <div class="aw-text"><div class="aw-title">${d.title}</div><div class="muted small">${d.desc}</div></div>
+              ${chip(g.players[aw.id])}
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="card">
+          <div class="card-head">${icon('users')} <h3>Табліца балаў</h3></div>
+          <ol class="srows">${scoreRows(this.plist, { limit: 8, deltas: false })}</ol>
+        </div>
       </div>
     </section>`;
   }
