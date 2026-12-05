@@ -104,6 +104,9 @@ class Host {
     this.app.addEventListener('click', (e) => this.onClick(e));
     document.addEventListener('keydown', (e) => this.onKey(e));
     document.addEventListener('pointerdown', unlockAudio, { once: true });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.graceUntil = Date.now() + 4000;
+    });
     enableKeepAwake();
 
     this.link = new HostLink(this.code, {
@@ -210,7 +213,7 @@ class Host {
         const R = this.round;
         const c = g.cur;
         if (!p || g.phase !== 'vote' || !R || !c || m.r !== R.sid || from === R.author) return;
-        if (c.deadline && Date.now() > c.deadline + 1500) return;
+        if (c.deadline && Date.now() > c.deadline + 1500 && !this.asleep()) return;
         if (![0, 1, 2].includes(m.l)) return;
         if (!c.votes[from]) sfx.vote();
         c.votes[from] = { l: m.l, t: Date.now() };
@@ -429,8 +432,14 @@ class Host {
         }
         break;
       case 'new': this.newGame(); break;
+      case 'share':
+        if (navigator.share) {
+          navigator.share({ title: '2 праўды і 1 хлусня', text: `Далучайся да гульні! Код: ${this.code}`, url: this.joinUrl }).catch(() => {});
+          break;
+        }
+      // falls through: no share sheet (desktop) -> copy the link
       case 'copy':
-        navigator.clipboard?.writeText(this.joinUrl).then(() => toast('Спасылка скапіравана', 'ok'));
+        navigator.clipboard?.writeText(this.joinUrl).then(() => toast('Спасылка скапіравана', 'ok'), () => toast(this.joinUrl));
         break;
       default: break;
     }
@@ -449,11 +458,26 @@ class Host {
     }
   }
 
+  /**
+   * A host on a phone goes to sleep: screen off, a messenger opened to share the link…
+   * Timers freeze and the socket may die. Votes cast meanwhile arrive late (buffered or
+   * re-sent by the phones), so don't auto-reveal while hidden or just after waking up.
+   */
+  asleep() {
+    return document.hidden || Date.now() < (this.graceUntil || 0);
+  }
+
   tick() {
+    const now = Date.now();
+    if (now - (this.lastTickAt || now) > 2500) this.graceUntil = now + 4000; // timers were frozen
+    this.lastTickAt = now;
     const g = this.g;
     if (g.phase !== 'vote' || !g.cur?.deadline) return;
-    const left = g.cur.deadline - Date.now();
-    if (left <= 0) { this.reveal(); return; }
+    const left = g.cur.deadline - now;
+    if (left <= 0) {
+      if (!this.asleep()) this.reveal();
+      return;
+    }
     const sec = Math.ceil(left / 1000);
     if (sec <= 5 && sec !== this.lastTickSec) { this.lastTickSec = sec; sfx.tick(); }
     const bar = $('[data-timer-bar]', this.app);
@@ -475,6 +499,7 @@ class Host {
       this.viewKey = key;
       this.$stage.innerHTML = this.stageHTML();
       this.$stage.dataset.phase = g.phase;
+      window.scrollTo(0, 0); // on a phone the new screen must start from its top
     }
     this.updateStage();
     setHTML($('[data-slot=controls]', this.app), this.controlsHTML());
@@ -486,13 +511,13 @@ class Host {
     const g = this.g;
     const ready = this.plist.filter((p) => p.sub).length;
     const name = esc(this.author?.name || '');
-    const end = `<button class="btn ghost sm" data-act="end">${icon('flag')} Скончыць гульню</button>`;
+    const end = `<button class="btn ghost sm" data-act="end" title="Скончыць гульню">${icon('flag')}<span class="lbl">Скончыць гульню</span></button>`;
     const hint = (t) => `<div class="hint">${icon('help')}<span>${t}</span></div>`;
     switch (g.phase) {
       case 'lobby':
         return `${hint(ready < 2
-          ? 'Чакаем удзельнікаў. Каб пачаць, патрэбна хаця б 2 чалавекі, якія напісалі свае факты.'
-          : 'Калі ўсе гатовыя, націсніце «Пачаць гульню». Тыя, хто далучыцца пазней, змогуць галасаваць.')}
+          ? `Чакаем удзельнікаў. Каб пачаць, патрэбна хаця б 2 чалавекі, якія напісалі свае факты${this.plist.length ? ` (гатовыя: <b>${ready}</b> з ${this.plist.length})` : ''}.`
+          : `Гатовыя <b>${ready}</b> з ${this.plist.length}. Калі ўсе гатовыя, націсніце «Пачаць гульню».`)}
           <button class="btn primary lg" data-act="next" ${ready < 2 ? 'disabled' : ''}>${icon('play')} Пачаць гульню</button>`;
       case 'vote': {
         const voted = Object.keys(g.cur.votes).length;
@@ -510,7 +535,7 @@ class Host {
           <button class="btn primary lg" data-act="next">${last ? `${icon('trophy')} Вынікі гульні` : `Наступны раўнд ${icon('arrow')}`}</button>`;
       }
       case 'final':
-        return `<a class="btn ghost" href="./">${icon('home')} На галоўную</a>
+        return `<a class="btn ghost" href="./" title="На галоўную">${icon('home')}<span class="lbl">На галоўную</span></a>
           <button class="btn primary lg" data-act="new">${icon('restart')} Новая гульня</button>`;
       default:
         return '';
@@ -590,6 +615,7 @@ class Host {
           <span class="muted">або адкрыйце <button class="url" data-act="copy" title="Скапіраваць спасылку" data-slot="url"></button> і ўвядзіце код</span>
           <div class="code">${[...this.code].map((ch) => `<span>${ch}</span>`).join('')}</div>
         </div>
+        <button class="btn sm share-btn" data-act="share">${icon('share')} ${navigator.share ? 'Падзяліцца спасылкай' : 'Скапіраваць спасылку'}</button>
       </div>
       <div class="lobby-side">
         <div class="card">

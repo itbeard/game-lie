@@ -39,7 +39,7 @@ class Player {
     if (!this.me.name) {
       const prof = store.get('gbl:me', {});
       this.me.draftName = this.me.draftName || prof.name || '';
-      this.me.av = this.me.av || prof.av || AVATARS[(Math.random() * AVATARS.length) | 0];
+      this.me.av = this.me.av || prof.av || AVATARS[crypto.getRandomValues(new Uint32Array(1))[0] % AVATARS.length];
     }
     this.save();
 
@@ -244,8 +244,10 @@ class Player {
     if (!S) return 'wait';
     if (this.kicked) return 'kicked';
     if (!this.me.name) return 'join';
+    // Lobby works optimistically: if the host's phone is asleep, people can still write their
+    // facts; reconcile() delivers name + facts as soon as the host is back.
+    if (S.phase === 'lobby') return (this.me.sub?.ep === S.ep && !this.editing) ? 'lobby-done' : 'lobby-form';
     if (!this.myP) return 'wait-join';
-    if (S.phase === 'lobby') return (this.myP.ready && !this.editing) ? 'lobby-done' : 'lobby-form';
     if (S.phase === 'vote') return this.isAuthor ? 'author' : 'vote';
     return S.phase;
   }
@@ -314,7 +316,9 @@ class Player {
     if (v === 'lobby-form' || v === 'lobby-done') {
       const total = S.players.length;
       const ready = S.players.filter((p) => p.ready).length;
-      setHTML(s('room'), `${icon('users')} Ужо ў гульні: <b>${total}</b> · гатовыя: <b>${ready}</b>`);
+      setHTML(s('room'), v === 'lobby-done' && !this.myP?.ready
+        ? `${icon('clock')} Перадаём факты вядучай…`
+        : `${icon('users')} Ужо ў гульні: <b>${total}</b> · гатовыя: <b>${ready}</b>`);
     }
     if (v === 'vote') {
       const r = S.round;

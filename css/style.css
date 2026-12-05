@@ -413,6 +413,7 @@ body.is-host { font-size: clamp(15px, 1.05vw, 21px); }
 .or-code { display: grid; gap: 10px; justify-items: center; }
 .url { appearance: none; border: 0; background: none; color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--border-2); }
 .code { display: flex; gap: 8px; }
+.share-btn { margin-top: 6px; }
 .code span {
   display: grid;
   place-items: center;
@@ -861,12 +862,22 @@ body.has-rx .pmain { padding-bottom: calc(92px + var(--safe-b)); }
 
 /* ---------- small screens ---------- */
 @media (max-width: 760px) {
-  body.is-host .topbar { flex-wrap: wrap; gap: 10px; }
-  body.is-host .topbar .badge { display: none; }
-  body.is-host .topbar-mid { order: 3; flex-basis: 100%; text-align: left; }
-  .controls { flex-wrap: wrap; }
-  .controls .hint { flex-basis: 100%; }
-  .controls .btn.lg { flex: 1; }
+  /* host on a phone: thin top bar, compact bottom bar, content first */
+  body.is-host .topbar { position: static; padding: 10px 16px; gap: 10px; }
+  body.is-host .topbar .badge, body.is-host .topbar-mid, body.is-host [data-act=fs] { display: none; }
+  body.is-host .topbar-right { margin-left: auto; }
+  .controls { flex-wrap: wrap; gap: 8px; padding: 10px 14px calc(10px + var(--safe-b)); }
+  .controls .hint { order: -1; flex-basis: 100%; font-size: 13.5px; line-height: 1.35; gap: 8px; }
+  .controls .hint .ic { width: 16px; height: 16px; flex: none; }
+  .controls .btn.lg { flex: 1; min-height: 52px; padding: 0 12px; font-size: 16px; }
+  .controls [data-act=time] { min-height: 52px; padding: 0 12px; }
+  .controls [data-act=time] .ic { display: none; }
+  .controls .btn .lbl { display: none; }
+  .controls .btn.ghost { min-height: 52px; min-width: 52px; padding: 0 14px; border-color: var(--border); }
+  body.is-host .vote .stmt { min-height: 0; }
+  .join-card h1 { font-size: 26px; }
+  .qr { width: min(100%, 66vw, 300px); }
+  .code span { font-size: 28px; }
   .foot { flex-direction: column; }
 }
 @media (max-width: 380px) {
